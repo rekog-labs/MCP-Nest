@@ -15,6 +15,7 @@
 - [Prompts Guide](./prompts.md) — How to define and use prompts.
 - [Resource Templates Guide](./resource-templates.md) — Resource URI templates and usage.
 - [Resources Guide](./resources.md) — Defining and exposing resources.
+- [Skills](./skills.md) — Serve Agent Skills over MCP (the `io.modelcontextprotocol/skills` extension): a skills folder, `defineSkill()` in code, runtime sources and reload.
 - [Dependency Injection](./dependency-injection.md) — Leverage NestJS DI system throughout MCP components.
 - [Server mutation and instrumentation](./server-mutation.md) — Mutate the underlying mcp server for custom logic or instrumentation purposes.
 

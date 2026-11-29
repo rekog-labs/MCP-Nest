@@ -63,6 +63,16 @@ import {
   McpMethodRef,
 } from './mcp-transport.constants';
 import { McpContext, McpSessionSeed } from './mcp-context';
+import {
+  McpSkillResources,
+  McpSkills,
+  normalizeSkillsOption,
+} from '../skills/mcp-skills';
+import type { McpSkillInput } from '../skills/merged-skill-files';
+import type {
+  Skill,
+  SkillCatalogChanges,
+} from '@modelcontextprotocol/server/ext/skills';
 import { McpServerOptions } from './mcp-server-options.interface';
 import { McpTransportContext } from './mcp-transport.interface';
 import {
@@ -143,6 +153,13 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
   private readonly dynamicResources = new Map<string, ResourceCapability>();
   private readonly dynamicPrompts = new Map<string, PromptCapability>();
 
+  private readonly skills: McpSkills;
+  /**
+   * The skills side of `resources/*` for each server the extension was
+   * attached to — see {@link McpSkills.attach}. Weak, so it dies with the server.
+   */
+  private readonly skillResources = new WeakMap<McpServer, McpSkillResources>();
+
   private readonly eventListeners = new Map<
     string,
     Array<(...a: any[]) => void>
@@ -157,6 +174,11 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
     this.moduleId = `mcp-strategy-${strategyIdCounter++}`;
     this.httpAdapter = options.httpAdapter;
     this.logger = createMcpLogger(McpStrategy.name, this.options);
+    this.skills = new McpSkills(
+      normalizeSkillsOption(options.skills),
+      this.logger,
+      () => this.announceListChanged('resources'),
+    );
   }
 
   /** Provide the Nest HTTP adapter for HTTP transports (call after NestFactory.create). */
@@ -176,6 +198,10 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
       this.warnIfToolListCacheHintIsPublic();
       this.warnIfDiscoverCacheHintIsPublic();
       this.warnIfServerInfoCacheHintIsPublic();
+      this.assertSkillsCanBeServed();
+      // Before any transport accepts traffic: a server is created synchronously
+      // per session or per request, so the catalog has to exist by then.
+      await this.skills.start();
       const ctx = this.createTransportContext();
       for (const transport of this.options.transports) {
         await transport.start(ctx);
@@ -590,9 +616,40 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
       },
     );
 
-    return this.options.serverMutator
+    const mutated = this.options.serverMutator
       ? this.options.serverMutator(server)
       : server;
+
+    // After the mutator, so an instrumenting wrapper sees the skills methods
+    // too; here rather than in `bindRequestHandlers`, because the extension
+    // declares a capability and the legacy HTTP leg connects the server before
+    // it binds handlers.
+    if (mutated.server.getCapabilities().resources) {
+      const skillResources = this.skills.attach(mutated);
+      if (skillResources) this.skillResources.set(mutated, skillResources);
+    }
+    return mutated;
+  }
+
+  /**
+   * SEP-2640: "A server declaring this extension MUST also declare the
+   * `resources` capability" — skill files are resources. Fail at startup rather
+   * than serve a `skills/list` whose every entry is unreadable.
+   */
+  private assertSkillsCanBeServed(): void {
+    const capabilities = this.options.capabilities;
+    if (
+      this.skills.configured &&
+      capabilities &&
+      'resources' in capabilities &&
+      !capabilities.resources
+    ) {
+      throw new Error(
+        `MCP server "${this.options.name}" has \`skills\` configured but opts ` +
+          'out of the `resources` capability. Skill files are served as ' +
+          'resources; remove `capabilities.resources: undefined`.',
+      );
+    }
   }
 
   /**
@@ -928,12 +985,31 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
     session: McpSessionSeed,
     rawRequest?: unknown,
   ): void {
-    server.server.setRequestHandler('resources/list', () => ({
-      resources: this.getResources().map((r) => r.metadata),
-    }));
+    // Skills are resources (SEP-2640), served by the SDK's Skills extension.
+    // The strategy's own resources come first; a URI that is none of them falls
+    // through to the skill namespace.
+    const skills = this.skillResources.get(server);
+
+    server.server.setRequestHandler(
+      'resources/list',
+      async (_request, sdkCtx) => {
+        const own = this.getResources().map((r) => r.metadata);
+        if (!skills) return { resources: own };
+        // An own resource at a skill URI is the one `resources/read` serves,
+        // so it is also the one listed.
+        const claimed = new Set(own.map((r) => r.uri));
+        const skillFiles = await skills.list(sdkCtx);
+        return {
+          resources: [...own, ...skillFiles.filter((r) => !claimed.has(r.uri))],
+        };
+      },
+    );
 
     server.server.setRequestHandler('resources/templates/list', () => ({
-      resourceTemplates: this.getTemplates().map((r) => r.metadata),
+      resourceTemplates: [
+        ...this.getTemplates().map((r) => r.metadata),
+        ...(skills ? [skills.template] : []),
+      ],
     }));
 
     server.server.setRequestHandler(
@@ -961,6 +1037,14 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
           invoke = resourceMatch.resource.cap.invoke;
           params = { ...resourceMatch.params, ...request.params };
         } else {
+          const skillFile = await skills?.read(uri, sdkCtx);
+          if (skillFile) {
+            // `ttlMs`/`cacheScope` are 2026-07-28 result fields; a 2025-era
+            // response must not carry them.
+            return session.era === 'modern' && skills?.cacheHint
+              ? { ...skillFile, ...skills.cacheHint }
+              : skillFile;
+          }
           // Spec: "If the requested resource does not exist, servers MUST
           // return a JSON-RPC error with code -32602 (Invalid Params)." The
           // older -32002 is reserved and MUST NOT be emitted on this revision.
@@ -1235,6 +1319,48 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
         ),
     });
     this.announceListChanged('prompts');
+  }
+
+  /**
+   * Add skill sources at runtime: folder paths, `defineSkill()` results or
+   * `SkillFiles` adapters. Resolves once the skills are being served (or, before
+   * the strategy has started, immediately — they load with the rest).
+   *
+   * Rejects, leaving the served catalog as it was, when a source cannot be
+   * read or its skill folder names collide with another source's. A session
+   * that was opened before the strategy had any skills does not gain the
+   * extension; a new session, and every `2026-07-28` request, does.
+   */
+  async registerSkills(...sources: McpSkillInput[]): Promise<void> {
+    await this.skills.add(sources);
+  }
+
+  /** Remove sources added with {@link registerSkills} or the `skills` option. */
+  async removeSkills(...sources: McpSkillInput[]): Promise<void> {
+    await this.skills.remove(sources);
+  }
+
+  /**
+   * Scan the skill sources again and serve the result — call it after the
+   * files changed on disk or in your storage. All or nothing: if the scan
+   * fails, the previous catalog keeps serving and the error is thrown.
+   *
+   * Clients are told (`resources/list_changed`) when a skill was added or
+   * removed, or a name or description changed. With a custom `source` there is
+   * nothing to scan: the call only sends that notification, and resolves
+   * `undefined`.
+   */
+  async reloadSkills(): Promise<SkillCatalogChanges | undefined> {
+    return this.skills.reload();
+  }
+
+  /**
+   * The skills currently served from folders, `defineSkill()` and `SkillFiles`
+   * sources, exactly as `skills/list` returns them. Empty before startup and
+   * with a custom `source`.
+   */
+  getSkills(): readonly Skill[] {
+    return this.skills.entries;
   }
 
   removeTool(name: string): void {

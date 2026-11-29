@@ -37,6 +37,8 @@ Do not read `LATEST_PROTOCOL_VERSION` from the SDK as "the newest revision we sp
   Most specs are parameterised over both protocol eras via `describe.each(ERAS)`; run one
   era with `bun test tests/ -t "modern era"` (or `"legacy era"`).
 - `npm run e2e` — e2e suite driven by a pinned OLD MCP client; `npm run e2e:local` builds first
+- `npm run conformance:skills` — the official MCP conformance suite's SEP-2640 server scenarios
+  against `tests/conformance/skills-server.ts` (both eras, two catalogs). Needs network for `npx`.
 - `npm run examples:local` / `npm run examples:published` — repoint examples at local vs published packages
 - Each `examples/<project>` is a standalone npm project — see `examples/README.md`
 
@@ -52,6 +54,12 @@ Do not read `LATEST_PROTOCOL_VERSION` from the SDK as "the newest revision we sp
   `requestState.verify` hook and `inputRequired` shim knobs are `McpServerOptions`. Works on both
   eras (the SDK shim converts on legacy). See `docs/mrtr.md`.
 - Tool `parameters` accept any Standard Schema, not just Zod (`zod` is not a core dependency).
+- Skills (SEP-2640, `McpServerOptions.skills`, `packages/mcp-nest/src/mcp/skills/`) are served by the
+  SDK's `SkillsExtension`, attached through a facade that captures its `registerResource()` call:
+  the strategy binds its own `resources/*` handlers, so a plain `attach(server)` leaves skill
+  files unreadable. `ext/skills` exists only from SDK 2.4.0, newer than the peer range's floor — it is
+  `require`d lazily (`skills/load-sdk-skills.ts`); import only *types* from it elsewhere. See
+  `docs/skills.md`.
 - `jest.config.js` at the root is a dead leftover; tests run under `bun test`.
 - The only root lockfile is `package-lock.json` (CI uses `npm ci`). Do not add a root `bun.lock`.
 - Releases: create a GitHub release `vX.Y.Z` → `publish.yml`. Security patches release

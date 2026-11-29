@@ -6,6 +6,7 @@ import {
 } from '@modelcontextprotocol/server';
 import { HttpServer } from '@nestjs/common';
 import { McpTransport } from './mcp-transport.interface';
+import type { McpSkillsOption } from '../skills/mcp-skills';
 import type { AuthenticatedUser } from '../interfaces/authenticated-user.interface';
 import type { McpProtocolEra, McpTransportKind } from './mcp-context';
 
@@ -220,6 +221,30 @@ export interface McpServerOptions {
    * warning at startup if you do.
    */
   instructions?: string | ((ctx: McpInstructionsContext) => string | undefined);
+  /**
+   * Agent Skills to serve over MCP (the `io.modelcontextprotocol/skills`
+   * extension, SEP-2640). A skill is a folder with a `SKILL.md` — instructions
+   * for a model, plus any references, scripts and templates — and a client that
+   * supports the extension discovers and loads it like a skill on disk.
+   *
+   * Pass what to serve:
+   *
+   * - a **folder path**: a folder of skill folders, or one skill folder;
+   * - a skill written in code with `defineSkill()`;
+   * - a `SkillFiles` adapter, for skills kept outside the app;
+   * - an array mixing the three;
+   * - or {@link McpSkillsOptions} for the settings (`strict`, `prefix`,
+   *   `cacheHint`, …) or a fully custom `source`.
+   *
+   * ```ts
+   * skills: join(__dirname, 'skills'),
+   * ```
+   *
+   * Skills load when the strategy starts, and startup fails if a folder is
+   * missing. Requires `@modelcontextprotocol/server` 2.4.0 or newer. See
+   * `docs/skills.md`.
+   */
+  skills?: McpSkillsOption;
   /** Mutate the SDK server right after creation (instrumentation, etc.). */
   serverMutator?: (server: McpServer) => McpServer;
 

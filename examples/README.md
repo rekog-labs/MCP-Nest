@@ -32,6 +32,7 @@ bunx @modelcontextprotocol/inspector --cli http://localhost:3000/mcp \
 | [`mrtr`](./mrtr/) | [mrtr.md](../docs/mrtr.md) | Multi Round-Trip Requests: elicitation/sampling/roots via `inputRequired`, signed `requestState`, interactive client for both eras |
 | [`resources`](./resources/) | [resources.md](../docs/resources.md) | static resources |
 | [`resource-templates`](./resource-templates/) | [resource-templates.md](../docs/resource-templates.md) | parameterized URI templates |
+| [`skills`](./skills/) | [skills.md](../docs/skills.md) | Agent Skills over MCP: a skills folder + `defineSkill()`, reload on `SIGHUP`, verifying client for both eras |
 | [`prompts`](./prompts/) | [prompts.md](../docs/prompts.md) | prompt templates, roles, content types |
 | [`dependency-injection`](./dependency-injection/) | [dependency-injection.md](../docs/dependency-injection.md) | DI + request scoping |
 | [`dynamic-capabilities`](./dynamic-capabilities/) | [dynamic-capabilities.md](../docs/dynamic-capabilities.md) | runtime register/deregister |
