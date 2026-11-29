@@ -22,6 +22,7 @@ import {
 import {
   memorySkillFiles,
   skillEntry,
+  SkillsExtension,
 } from '@modelcontextprotocol/server/ext/skills';
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import {
@@ -965,6 +966,86 @@ describe('E2E: Skills over MCP — list_changed', () => {
   });
 });
 
+describe.each(ERAS)('E2E: Skills over MCP — a change that fails (%s era)', (era) => {
+  const keep = defineSkill({
+    name: 'keep',
+    description: 'A skill whose removal fails, because another skill is invalid.',
+    instructions: '# Keep',
+  });
+  const valid = '---\nname: other\ndescription: A valid skill.\n---\n\n# Other\n';
+  // memorySkillFiles() re-reads the record on every scan, so editing it is
+  // editing the storage.
+  const record: Record<string, string> = { 'other/SKILL.md': valid };
+  const other = memorySkillFiles(record);
+
+  let app: INestApplication;
+  let port: number;
+  let strategy: McpStrategy;
+
+  beforeAll(async () => {
+    ({ app, port, strategy } = await bootstrapMcpApp({
+      controllers: [],
+      skills: { sources: [keep, other], strict: true },
+    }));
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  const readKeep = async () => {
+    const client = await createEraClient(era, port);
+    try {
+      const result = await client.readResource({ uri: 'skill://keep/SKILL.md' });
+      return (result.contents[0] as { text: string }).text;
+    } finally {
+      await client.close();
+    }
+  };
+
+  it('keeps serving a skill whose removal failed, and can remove it later', async () => {
+    // The name no longer matches the folder: invalid, and an error under strict.
+    record['other/SKILL.md'] =
+      '---\nname: something-else\ndescription: Broken.\n---\n';
+    try {
+      await expect(strategy.removeSkills(keep)).rejects.toThrow();
+
+      expect(names(strategy.getSkills() as any)).toEqual(['keep', 'other']);
+      expect(await readKeep()).toContain('# Keep');
+    } finally {
+      record['other/SKILL.md'] = valid;
+    }
+
+    // The failed removal put the source back, so removing it again works.
+    await strategy.removeSkills(keep);
+    expect(names(strategy.getSkills() as any)).toEqual(['other']);
+    await strategy.registerSkills(keep);
+  });
+
+  it('keeps every served skill readable when a reload fails', async () => {
+    record['other/SKILL.md'] =
+      '---\nname: something-else\ndescription: Broken.\n---\n';
+    try {
+      await expect(strategy.reloadSkills()).rejects.toThrow();
+      expect(names(strategy.getSkills() as any)).toEqual(['keep', 'other']);
+      expect(await readKeep()).toContain('# Keep');
+    } finally {
+      record['other/SKILL.md'] = valid;
+    }
+  });
+
+  it('rejects a SkillSource passed to registerSkills(), with a hint', async () => {
+    const source = {
+      list: async () => ({ skills: [] }),
+      get: async () => undefined,
+      read: async () => undefined,
+    };
+    await expect(strategy.registerSkills(source as any)).rejects.toThrow(
+      /skills: \{ source \}/,
+    );
+  });
+});
+
 describe('Skills over MCP — configuration errors', () => {
   const start = (skills: any, extra: Record<string, unknown> = {}) =>
     bootstrapMcpApp({ controllers: [], skills, ...extra });
@@ -1021,6 +1102,39 @@ describe('Skills over MCP — configuration errors', () => {
     await expect(
       start(SKILLS_DIR, { capabilities: { resources: undefined } }),
     ).rejects.toThrow(/opts out of the `resources` capability/);
+  });
+
+  it('refuses a SkillSource passed where a skill source is expected, with a hint', () => {
+    const source = {
+      list: async () => ({ skills: [] }),
+      get: async () => undefined,
+      read: async () => undefined,
+    };
+    for (const skills of [source, [source], { sources: [source] }]) {
+      expect(
+        () =>
+          new McpStrategy({
+            name: 'misplaced-source',
+            version: '0.0.1',
+            skills: skills as any,
+            transports: [new StreamableHttpTransport()],
+          }),
+      ).toThrow(/skills: \{ source \}/);
+    }
+  });
+
+  it('fails startup, not each request, when the SDK wires attach() differently', async () => {
+    // Stands in for an SDK minor release whose attach() no longer registers
+    // the skill namespace with registerResource().
+    const original = SkillsExtension.prototype.attach;
+    SkillsExtension.prototype.attach = function () {};
+    try {
+      await expect(start(SKILLS_DIR)).rejects.toThrow(
+        /wires its Skills extension differently/,
+      );
+    } finally {
+      SkillsExtension.prototype.attach = original;
+    }
   });
 
   it('refuses `sources` together with a custom `source`', () => {

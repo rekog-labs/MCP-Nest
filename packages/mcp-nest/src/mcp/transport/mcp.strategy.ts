@@ -1335,7 +1335,15 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
     await this.skills.add(sources);
   }
 
-  /** Remove sources added with {@link registerSkills} or the `skills` option. */
+  /**
+   * Remove sources added with {@link registerSkills} or the `skills` option.
+   *
+   * Sources are matched by identity, not by skill name: pass the same path
+   * string, the same `defineSkill()` result or the same `SkillFiles` object that
+   * was added, so keep a reference to it. Like {@link registerSkills}, rejects
+   * and keeps serving the previous catalog, removed sources included, when the
+   * scan of the remaining sources fails.
+   */
   async removeSkills(...sources: McpSkillInput[]): Promise<void> {
     await this.skills.remove(sources);
   }

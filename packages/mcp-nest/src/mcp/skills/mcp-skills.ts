@@ -1,5 +1,5 @@
+import { McpServer } from '@modelcontextprotocol/server';
 import type {
-  McpServer,
   ReadResourceResult,
   Resource,
   ResourceTemplate,
@@ -20,6 +20,7 @@ import { isDefinedSkill } from './define-skill';
 import { loadSdkSkills } from './load-sdk-skills';
 import {
   isSkillFiles,
+  looksLikeSkillSource,
   McpSkillInput,
   MergedSkillFiles,
 } from './merged-skill-files';
@@ -72,6 +73,11 @@ export function normalizeSkillsOption(
 ): McpSkillsOptions {
   if (option === undefined) return {};
   if (Array.isArray(option)) return { sources: option };
+  // A SkillSource is not a valid input either; it is routed as one so that it
+  // fails with a hint, rather than being read as an empty options object.
+  if (looksLikeSkillSource(option)) {
+    return { sources: [option as unknown as McpSkillInput] };
+  }
   if (
     typeof option === 'string' ||
     isDefinedSkill(option) ||
@@ -139,7 +145,7 @@ export class McpSkills {
     this.started = true;
     if (this.options.source) {
       const { SkillsExtension } = loadSdkSkills();
-      this.extension = new SkillsExtension({
+      const extension = new SkillsExtension({
         source: this.options.source,
         ...definedOnly({
           baseUri: this.options.baseUri,
@@ -148,6 +154,8 @@ export class McpSkills {
         }),
         onWarning: this.onWarning,
       });
+      assertAttachable(extension);
+      this.extension = extension;
       return;
     }
     if (this.merged.size > 0) await this.enqueue(() => this.build(false));
@@ -171,10 +179,17 @@ export class McpSkills {
 
   async remove(inputs: McpSkillInput[]): Promise<void> {
     this.assertCatalogMode('removeSkills()');
-    let removed = false;
-    for (const input of inputs) removed = this.merged.remove(input) || removed;
-    if (!this.started || !removed || !this.catalog) return;
-    await this.enqueue(() => this.buildOrReload());
+    const removed = inputs.filter((input) => this.merged.remove(input));
+    if (!this.started || removed.length === 0 || !this.catalog) return;
+
+    try {
+      await this.enqueue(() => this.buildOrReload());
+    } catch (error) {
+      // The previous catalog is still the one being served, and it still holds
+      // these sources' skills; put them back so that the next reload does.
+      for (const input of removed) this.merged.add(input);
+      throw error;
+    }
   }
 
   /**
@@ -212,71 +227,9 @@ export class McpSkills {
    *    stays the one sender.
    */
   attach(server: McpServer): McpSkillResources | undefined {
-    const extension = this.extension;
-    if (!extension) return undefined;
-
-    let registered:
-      | {
-          name: string;
-          template: ResourceTemplate;
-          read: (
-            uri: URL,
-            variables: Record<string, unknown>,
-            ctx: ServerContext,
-          ) => Promise<ReadResourceResult> | ReadResourceResult;
-        }
-      | undefined;
-
-    const facade = new Proxy(server, {
-      get: (target, property) => {
-        if (property === 'registerResource') {
-          return (
-            name: string,
-            template: ResourceTemplate,
-            _config: unknown,
-            read: NonNullable<typeof registered>['read'],
-          ) => {
-            registered = { name, template, read };
-          };
-        }
-        if (property === 'isConnected') return () => false;
-        const value = Reflect.get(target, property, target) as unknown;
-        return typeof value === 'function'
-          ? (value.bind(target) as unknown)
-          : value;
-      },
-    });
-
-    extension.attach(facade);
-
-    if (!registered || typeof registered.template?.uriTemplate?.match !== 'function') {
-      throw new Error(
-        'The installed @modelcontextprotocol/server wires its Skills extension ' +
-          'differently from the version @rekog/mcp-nest supports. Please report ' +
-          'this with both package versions.',
-      );
-    }
-
-    const { name, template, read } = registered;
-    return {
-      template: { name, uriTemplate: template.uriTemplate.toString() },
-      cacheHint: this.options.cacheHint,
-      list: async (ctx) =>
-        template.listCallback
-          ? (await template.listCallback(ctx)).resources
-          : [],
-      read: async (uri, ctx) => {
-        let parsed: URL;
-        try {
-          parsed = new URL(uri);
-        } catch {
-          return undefined;
-        }
-        const variables = template.uriTemplate.match(parsed.toString());
-        if (!variables) return undefined;
-        return read(parsed, variables, ctx);
-      },
-    };
+    return this.extension
+      ? attachThroughFacade(this.extension, server, this.options.cacheHint)
+      : undefined;
   }
 
   private readonly onWarning = (warning: SkillWarning): void => {
@@ -294,25 +247,40 @@ export class McpSkills {
 
   private async buildOrReload(): Promise<SkillCatalogChanges> {
     if (!this.catalog) return this.build(true);
-    await this.merged.verify();
-    const changes = await this.catalog.reload();
+    let changes: SkillCatalogChanges;
+    try {
+      await this.merged.verify();
+      changes = await this.catalog.reload();
+    } catch (error) {
+      this.merged.rollback();
+      throw error;
+    }
+    this.merged.commit();
     if (changes.listChanged) this.announceChange();
     return changes;
   }
 
   private async build(announce: boolean): Promise<SkillCatalogChanges> {
     const { SkillsExtension } = loadSdkSkills();
-    await this.merged.verify();
-    const catalog = await SkillsExtension.load(this.merged, {
-      ...definedOnly({
-        prefix: this.options.prefix,
-        pageSize: this.options.pageSize,
-        limits: this.options.limits,
-        cacheHint: this.options.cacheHint,
-        strict: this.options.strict,
-      }),
-      onWarning: this.onWarning,
-    });
+    let catalog: SkillCatalog;
+    try {
+      await this.merged.verify();
+      catalog = await SkillsExtension.load(this.merged, {
+        ...definedOnly({
+          prefix: this.options.prefix,
+          pageSize: this.options.pageSize,
+          limits: this.options.limits,
+          cacheHint: this.options.cacheHint,
+          strict: this.options.strict,
+        }),
+        onWarning: this.onWarning,
+      });
+      assertAttachable(catalog);
+    } catch (error) {
+      this.merged.rollback();
+      throw error;
+    }
+    this.merged.commit();
     this.catalog = catalog;
     this.extension = catalog;
     const added = catalog.entries.map((entry) => entry.uri);
@@ -327,6 +295,95 @@ export class McpSkills {
     this.queue = run.catch(() => undefined);
     return run;
   }
+}
+
+/**
+ * Attaches `extension` to `server` through the facade described at
+ * {@link McpSkills.attach}, and returns what the facade captured.
+ */
+function attachThroughFacade(
+  extension: SkillsExtension,
+  server: McpServer,
+  cacheHint: SkillsOptions['cacheHint'],
+): McpSkillResources {
+  let registered:
+    | {
+        name: string;
+        template: ResourceTemplate;
+        read: (
+          uri: URL,
+          variables: Record<string, unknown>,
+          ctx: ServerContext,
+        ) => Promise<ReadResourceResult> | ReadResourceResult;
+      }
+    | undefined;
+
+  const facade = new Proxy(server, {
+    get: (target, property) => {
+      if (property === 'registerResource') {
+        return (
+          name: string,
+          template: ResourceTemplate,
+          _config: unknown,
+          read: NonNullable<typeof registered>['read'],
+        ) => {
+          registered = { name, template, read };
+        };
+      }
+      if (property === 'isConnected') return () => false;
+      const value = Reflect.get(target, property, target) as unknown;
+      return typeof value === 'function'
+        ? (value.bind(target) as unknown)
+        : value;
+    },
+  });
+
+  extension.attach(facade);
+
+  if (!registered || typeof registered.template?.uriTemplate?.match !== 'function') {
+    throw new Error(
+      'The installed @modelcontextprotocol/server wires its Skills extension ' +
+        'differently from the version @rekog/mcp-nest supports. Please report ' +
+        'this with both package versions.',
+    );
+  }
+
+  const { name, template, read } = registered;
+  return {
+    template: { name, uriTemplate: template.uriTemplate.toString() },
+    cacheHint,
+    list: async (ctx) =>
+      template.listCallback
+        ? (await template.listCallback(ctx)).resources
+        : [],
+    read: async (uri, ctx) => {
+      let parsed: URL;
+      try {
+        parsed = new URL(uri);
+      } catch {
+        return undefined;
+      }
+      const variables = template.uriTemplate.match(parsed.toString());
+      if (!variables) return undefined;
+      return read(parsed, variables, ctx);
+    },
+  };
+}
+
+/**
+ * Attaches `extension` once to a throwaway server, so that an SDK whose
+ * `attach()` no longer works with the facade fails startup (or the reload that
+ * built the catalog) instead of every session or request that follows.
+ */
+function assertAttachable(extension: SkillsExtension): void {
+  attachThroughFacade(
+    extension,
+    new McpServer(
+      { name: 'mcp-nest-skills-probe', version: '0.0.0' },
+      { capabilities: { resources: {} } },
+    ),
+    undefined,
+  );
 }
 
 function definedOnly<T extends Record<string, unknown>>(value: T): Partial<T> {

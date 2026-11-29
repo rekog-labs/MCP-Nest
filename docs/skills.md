@@ -168,8 +168,11 @@ export class TeamSkills implements OnModuleInit {
 ```
 
 `registerSkills()` works before and after startup; `removeSkills()` takes a
-source back out. Both reject, leaving the served catalog untouched, when the
-change cannot be applied (missing folder, name collision).
+source back out. `removeSkills()` matches sources by identity, not by skill
+name, so pass the same path, `defineSkill()` result or adapter object you
+added. Both reject, leaving the served catalog untouched, when the change
+cannot be applied (missing folder, name collision, an invalid skill under
+`strict`).
 
 ## Skills that change
 

@@ -24,8 +24,24 @@ export function isSkillFiles(value: unknown): value is SkillFiles {
     typeof value === 'object' &&
     value !== null &&
     !isDefinedSkill(value) &&
+    !looksLikeSkillSource(value) &&
     typeof (value as SkillFiles).list === 'function' &&
     typeof (value as SkillFiles).read === 'function'
+  );
+}
+
+/**
+ * An SDK `SkillSource` (a custom catalog, or a `SkillCatalog`) also has `list`
+ * and `read`, but answers for whole skills, not files; it is told apart by its
+ * `get`.
+ */
+export function looksLikeSkillSource(value: unknown): boolean {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as { get?: unknown }).get === 'function' &&
+    typeof (value as { list?: unknown }).list === 'function' &&
+    typeof (value as { read?: unknown }).read === 'function'
   );
 }
 
@@ -59,7 +75,14 @@ interface Route {
  */
 export class MergedSkillFiles implements SkillFiles {
   private readonly inputs: McpSkillInput[] = [];
+  /** The routing table of the latest scan, which may still be in progress. */
   private routes?: Map<string, Route>;
+  /**
+   * The routing table of the scan the served catalog was built from. Reads fall
+   * back to it while a newer scan is pending, and {@link rollback} restores it
+   * when that scan fails, so the served catalog stays readable either way.
+   */
+  private committed?: Map<string, Route>;
 
   get size(): number {
     return this.inputs.length;
@@ -70,6 +93,13 @@ export class MergedSkillFiles implements SkillFiles {
   }
 
   add(input: McpSkillInput): void {
+    if (looksLikeSkillSource(input)) {
+      throw new TypeError(
+        'A SkillSource (an object with get/list/read) is a whole catalog, not ' +
+          'a skill source: pass it as `skills: { source }`, not as a folder, ' +
+          'defineSkill() or SkillFiles adapter.',
+      );
+    }
     if (typeof input !== 'string' && !isDefinedSkill(input) && !isSkillFiles(input)) {
       throw new TypeError(
         'A skill source is a folder path, a defineSkill() result, or a ' +
@@ -104,7 +134,7 @@ export class MergedSkillFiles implements SkillFiles {
     const routes = this.routes ?? (await this.scan());
     const slash = path.indexOf('/');
     const top = slash === -1 ? path : path.slice(0, slash);
-    const route = routes.get(top);
+    const route = routes.get(top) ?? this.committed?.get(top);
     if (!route) throw new Error(`no such skill file or folder: ${path}`);
     if (!route.mounted) return { route, inner: path };
     return { route, inner: slash === -1 ? '' : path.slice(slash + 1) };
@@ -117,6 +147,16 @@ export class MergedSkillFiles implements SkillFiles {
    */
   async verify(): Promise<void> {
     await this.scan();
+  }
+
+  /** The catalog built from the latest scan is now the one served. */
+  commit(): void {
+    this.committed = this.routes;
+  }
+
+  /** The latest scan's catalog was not built: route as the served one does. */
+  rollback(): void {
+    this.routes = this.committed;
   }
 
   /** Re-resolves every source and swaps the routing table in one step. */
