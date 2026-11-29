@@ -42,6 +42,7 @@ export interface BootstrapMcpConfig {
     legacyShim?: boolean;
   };
   serverMutator?: (server: any) => any;
+  skills?: McpServerOptions['skills'];
   /** Where per-tool authorization reads the user from (`McpServerOptions.resolveUser`). */
   resolveUser?: McpServerOptions['resolveUser'];
   /** Server instructions, static or resolved per request (`McpServerOptions.instructions`). */
@@ -95,6 +96,7 @@ export async function bootstrapMcpApp(
     ...(config.disableResponseValidation !== undefined
       ? { disableResponseValidation: config.disableResponseValidation }
       : {}),
+    ...(config.skills !== undefined ? { skills: config.skills } : {}),
     serverMutator: config.serverMutator,
     transports: config.transports ?? [
       new StreamableHttpTransport({ statefulMode: true }),

@@ -23,7 +23,8 @@
     "examples:published": "bash scripts/use-examples.sh published",
     "e2e": "cd e2e && bun install && bun test",
     "e2e:local": "bash scripts/use-examples.sh local && npm run build && npm run e2e",
-    "e2e:published": "bash scripts/use-examples.sh published next && npm run e2e"
+    "e2e:published": "bash scripts/use-examples.sh published next && npm run e2e",
+    "conformance:skills": "bash scripts/skills-conformance.sh"
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3.3.3",
