@@ -538,6 +538,13 @@ export function createMcpOAuthController(
         maxAge: this.options.oauthSessionExpiresIn,
       });
 
+      // A strategy with its own state store creates and checks the `state` of
+      // the IdP step itself; one passed here would bypass that store.
+      if (this.options.provider.stateManagedByStrategy) {
+        passport.authenticate(this.strategyName)(req, res, next);
+        return;
+      }
+
       // The `state` of the upstream leg (this server -> IdP). A fresh value of
       // its own rather than the session `state`, which is the consent CSRF
       // token and must not travel in URLs. The cookie binds it to this browser:
@@ -596,12 +603,16 @@ export function createMcpOAuthController(
       // Bind the IdP's answer to the browser that started the sign-in: the
       // `state` it returns must be the one `/authorize` put in this browser's
       // `oauth_state` cookie. Checked before passport runs, so a mismatched
-      // answer never gets its code exchanged at the IdP. The cookie is single
-      // use, whatever the outcome.
-      const expectedState = req.cookies?.oauth_state;
-      res.clearCookie('oauth_state');
-      if (!stateMatches(req.query?.state, expectedState)) {
-        throw new BadRequestException('Invalid state parameter');
+      // answer never gets its code exchanged at the IdP. A match spends the
+      // cookie. A mismatch leaves it: a stray or forged callback must not
+      // cancel the sign-in this browser has in progress, and without the
+      // cookie's value nobody can forge a match. A strategy that manages its
+      // own state does this check in its state store instead.
+      if (!this.options.provider.stateManagedByStrategy) {
+        if (!stateMatches(req.query?.state, req.cookies?.oauth_state)) {
+          throw new BadRequestException('Invalid state parameter');
+        }
+        res.clearCookie('oauth_state');
       }
 
       // Use a custom callback to handle the authentication result

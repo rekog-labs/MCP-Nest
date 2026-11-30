@@ -856,6 +856,32 @@ export const CustomOAuthProvider: OAuthProviderConfig = {
 };
 ```
 
+**The `state` of the IdP step.** By default `/authorize` gives the strategy a
+fresh random `state` in the options of `authenticate()`, and `/callback` only
+accepts the IdP's answer when its `state` is that value (see troubleshooting
+item 6). A hand-written strategy must send that `state` to the IdP and return
+it to the callback. The strategies built on `passport-oauth2` (GitHub, Google,
+Azure AD) already do.
+
+Some strategies create and check `state` themselves: `passport-oauth2` with
+`state: true`, `pkce: true` or a `store`, `passport-openidconnect`, and
+`passport-auth0`. They ignore a `state` given to them, or cannot verify it, so
+with the default every sign-in fails. For such a strategy, set
+`stateManagedByStrategy: true` on the provider. This server then sends no
+`state` of its own and leaves the check to the strategy. These state stores
+need session support, so mount `express-session` too. Set the flag only for a
+strategy that really checks `state`: a strategy that checks nothing leaves the
+sign-in open to login CSRF.
+
+```typescript
+export const OidcProvider: OAuthProviderConfig = {
+  name: 'oidc',
+  strategy: OpenIDConnectStrategy, // passport-openidconnect
+  stateManagedByStrategy: true,
+  // …
+};
+```
+
 ## API Endpoints
 
 When `apiPrefix` is set to `'auth'`, the following endpoints are available:
@@ -921,8 +947,11 @@ DATABASE_URL=postgresql://user:password@localhost:5432/oauth_db
    the IdP a fresh random `state` and keeps it in the `oauth_state` cookie
    (`httpOnly`, `SameSite=Lax`, it lives as long as `oauthSessionExpiresIn`);
    the callback only accepts the IdP's answer when its `state` is that cookie's
-   value, and spends the cookie either way. This binds the sign-in to the
+   value, and spends the cookie when it matches. This binds the sign-in to the
    browser that started it, so nobody can make a user finish it with their own
    IdP account. The usual causes are a newer sign-in started in another tab,
-   an expired cookie, or a custom IdP strategy that does not return the
-   `state` it was given. Start the sign-in again.
+   an expired cookie, a sign-in started before an upgrade to this check, or a
+   custom IdP strategy that does not return the `state` it was given. Start
+   the sign-in again. A strategy that manages `state` itself fails on every
+   sign-in, with this error or with `400 Authentication failed`: set `stateManagedByStrategy: true` on its provider (see
+   [Custom Provider](#custom-provider)).

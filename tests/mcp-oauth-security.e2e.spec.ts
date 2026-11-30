@@ -122,6 +122,53 @@ const MockProvider: OAuthProviderConfig = {
   }),
 };
 
+/** `state` values the strategy below issued, as its session store would keep. */
+const strategyIssuedStates = new Set<string>();
+/** The `authenticate()` options the strategy below got on the `/authorize` leg. */
+let strategyAuthorizeOptions: { state?: unknown } | undefined;
+
+/**
+ * Like {@link MockProvider}, but the strategy creates and checks `state` itself,
+ * as `passport-oauth2` with `state: true` / `pkce: true` or
+ * `passport-openidconnect` do: it ignores a `state` passed to it.
+ */
+const StateManagingProvider: OAuthProviderConfig = {
+  ...MockProvider,
+  name: 'state-managing',
+  stateManagedByStrategy: true,
+  strategy: class StateManagingStrategy {
+    name = 'state-managing';
+    _verify: (at: string, rt: string, profile: any, done: any) => void;
+
+    constructor(_options: any, verify: any) {
+      this._verify = verify;
+    }
+
+    authenticate(this: any, req: any, options?: { state?: unknown }) {
+      if (!String(req.url).includes('/callback')) {
+        strategyAuthorizeOptions = options;
+        const state = randomBytes(16).toString('base64url');
+        strategyIssuedStates.add(state);
+        const idp = new URL('https://mock-idp.example/authorize');
+        idp.searchParams.set('state', state);
+        this.redirect(idp.toString());
+        return;
+      }
+      if (!strategyIssuedStates.delete(String(req.query?.state))) {
+        this.fail({ message: 'Unable to verify authorization request state.' }, 403);
+        return;
+      }
+      idpCodeExchanges++;
+      this._verify(
+        'provider-access-token',
+        'provider-refresh-token',
+        { id: 'user-2', username: 'stateuser', displayName: 'State User', emails: [] },
+        (err: any, user: any) => (err ? this.error(err) : this.success(user)),
+      );
+    }
+  },
+};
+
 @McpController()
 class ScopedTools {
   @Tool({
@@ -141,9 +188,9 @@ interface Harness {
   jwtTokenService: JwtTokenService;
 }
 
-/** Option overrides for {@link bootstrap}; `provider` and friends are fixed. */
+/** Option overrides for {@link bootstrap}; `jwtSecret` and the store are fixed. */
 type AuthOverrides = Partial<
-  Omit<OAuthUserModuleOptions, 'provider' | 'jwtSecret' | 'storeConfiguration'>
+  Omit<OAuthUserModuleOptions, 'jwtSecret' | 'storeConfiguration'>
 >;
 
 async function bootstrap(overrides: AuthOverrides = {}): Promise<Harness> {
@@ -607,7 +654,10 @@ describe('E2E: OAuth authorization security', () => {
       return (raw ?? []).find((c) => c.startsWith(`${name}=`)) ?? '';
     }
 
-    /** Every refusal: a 400, no code exchanged, nothing minted, cookie gone. */
+    /**
+     * Every refusal: a 400, no code exchanged, nothing minted, and the state
+     * cookie left as it is, so a forged callback cannot cancel a sign-in.
+     */
     async function expectRefused(callback: request.Test) {
       const storeAuthCode = jest.spyOn(harness.store, 'storeAuthCode');
       const upsertUserProfile = jest.spyOn(harness.store, 'upsertUserProfile');
@@ -619,9 +669,7 @@ describe('E2E: OAuth authorization security', () => {
         expect(idpCodeExchanges).toBe(exchangesBefore);
         expect(storeAuthCode).not.toHaveBeenCalled();
         expect(upsertUserProfile).not.toHaveBeenCalled();
-        expect(setCookie(response, 'oauth_state')).toMatch(
-          /^oauth_state=;.*Expires=Thu, 01 Jan 1970/,
-        );
+        expect(setCookie(response, 'oauth_state')).toBe('');
       } finally {
         storeAuthCode.mockRestore();
         upsertUserProfile.mockRestore();
@@ -656,8 +704,24 @@ describe('E2E: OAuth authorization security', () => {
           .query({ code: 'other-idp-code', state: idpState(other) }),
       );
 
-      // The session is untouched, but the state cookie is spent: the right
-      // state alone no longer completes it without a new /authorize.
+      // The refusal did not cancel this browser's own sign-in: the IdP's real
+      // answer still completes it.
+      await request(harness.app.getHttpServer())
+        .get('/auth/callback')
+        .set('Cookie', cookieHeader(ours))
+        .query({ code: 'idp-code', state: idpState(ours) })
+        .expect(302);
+    });
+
+    it('spends the state cookie, so an answer cannot be replayed', async () => {
+      const ours = await startSignIn();
+      await request(harness.app.getHttpServer())
+        .get('/auth/callback')
+        .set('Cookie', cookieHeader(ours))
+        .query({ code: 'idp-code', state: idpState(ours) })
+        .expect(302);
+
+      // The browser drops the cleared cookie; the session cookie alone fails.
       await expectRefused(
         request(harness.app.getHttpServer())
           .get('/auth/callback')
@@ -722,6 +786,101 @@ describe('E2E: OAuth authorization security', () => {
       expect(setCookie(callback, 'oauth_state')).toMatch(
         /^oauth_state=;.*Expires=Thu, 01 Jan 1970/,
       );
+    });
+  });
+
+  describe('Upstream IdP state with cookieSecure', () => {
+    let harness: Harness;
+
+    beforeAll(async () => {
+      harness = await bootstrap({ cookieSecure: true });
+    });
+
+    afterAll(async () => {
+      await harness.app.close();
+    });
+
+    it('marks the state cookie Secure', async () => {
+      const client = await registerClient(harness.app);
+      const response = await request(harness.app.getHttpServer())
+        .get('/auth/authorize')
+        .query({
+          response_type: 'code',
+          client_id: client.client_id,
+          redirect_uri: REDIRECT_URI,
+          code_challenge: pkcePair().challenge,
+          code_challenge_method: 'S256',
+          state: 'client-state',
+        })
+        .expect(302);
+      const raw = response.headers['set-cookie'] as unknown as string[];
+      expect(raw.find((c) => c.startsWith('oauth_state='))).toContain('Secure');
+    });
+  });
+
+  describe('Upstream IdP state managed by the strategy (stateManagedByStrategy)', () => {
+    let harness: Harness;
+    let client: OAuthClient;
+
+    beforeAll(async () => {
+      harness = await bootstrap({ provider: StateManagingProvider });
+      client = await registerClient(harness.app);
+    });
+
+    afterAll(async () => {
+      await harness.app.close();
+    });
+
+    function startSignIn() {
+      return request(harness.app.getHttpServer())
+        .get('/auth/authorize')
+        .query({
+          response_type: 'code',
+          client_id: client.client_id,
+          redirect_uri: REDIRECT_URI,
+          code_challenge: pkcePair().challenge,
+          code_challenge_method: 'S256',
+          state: 'client-state',
+        })
+        .expect(302);
+    }
+
+    it('passes no state to the strategy and sets no state cookie', async () => {
+      const ours = await startSignIn();
+      expect(strategyAuthorizeOptions?.state).toBeUndefined();
+      expect(strategyIssuedStates.has(idpState(ours))).toBe(true);
+      const raw = (ours.headers['set-cookie'] as unknown as string[]) ?? [];
+      expect(raw.some((c) => c.startsWith('oauth_state='))).toBe(false);
+    });
+
+    it("completes the sign-in when the strategy accepts the IdP's state", async () => {
+      const ours = await startSignIn();
+      const callback = await request(harness.app.getHttpServer())
+        .get('/auth/callback')
+        .set('Cookie', cookieHeader(ours))
+        .query({ code: 'idp-code', state: idpState(ours) })
+        .expect(302);
+      const location = new URL(callback.headers.location);
+      expect(`${location.origin}${location.pathname}`).toBe(REDIRECT_URI);
+      expect(location.searchParams.get('state')).toBe('client-state');
+    });
+
+    it('refuses the answer when the strategy rejects its state', async () => {
+      const ours = await startSignIn();
+      const storeAuthCode = jest.spyOn(harness.store, 'storeAuthCode');
+      const exchangesBefore = idpCodeExchanges;
+      try {
+        const response = await request(harness.app.getHttpServer())
+          .get('/auth/callback')
+          .set('Cookie', cookieHeader(ours))
+          .query({ code: 'idp-code', state: 'forged' })
+          .expect(400);
+        expect(response.body.message).toBe('Authentication failed');
+        expect(idpCodeExchanges).toBe(exchangesBefore);
+        expect(storeAuthCode).not.toHaveBeenCalled();
+      } finally {
+        storeAuthCode.mockRestore();
+      }
     });
   });
 

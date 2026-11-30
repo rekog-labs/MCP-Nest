@@ -25,6 +25,24 @@ export interface OAuthProviderConfig {
   }) => any;
   scope?: string[];
   profileMapper: (profile: any) => OAuthUserProfile;
+  /**
+   * Set to `true` when the passport strategy creates and checks the `state` of
+   * the IdP step itself: `passport-oauth2` with `state: true`, `pkce: true` or
+   * a `store`, `passport-openidconnect`, `passport-auth0`. Default `false`.
+   *
+   * By default `/authorize` sends the IdP a fresh random `state`, keeps it in
+   * the `oauth_state` cookie, and `/callback` refuses an answer whose `state`
+   * is not that cookie's value. That binds the sign-in to the browser that
+   * started it (login CSRF). A strategy with its own state store does the same
+   * check in its session store, but ignores or cannot verify a `state` passed to
+   * it, so with this default every sign-in would fail. With `true`, this server
+   * sends no `state` of its own and leaves the check to the strategy.
+   *
+   * Set it only for a strategy that really checks `state`: those stores need
+   * session support (`express-session`) to be mounted, and a strategy that
+   * checks nothing leaves the sign-in open to login CSRF.
+   */
+  stateManagedByStrategy?: boolean;
 }
 
 // Store configuration union type
