@@ -449,10 +449,10 @@ no external assets, light and dark) and shows:
 - **Approve** / **Deny** buttons in a form that POSTs to `/<apiPrefix>/consent`.
 
 `POST /<apiPrefix>/consent` requires the `oauth_session` cookie *and* a hidden
-`consent_token` matching the session's server-side `state`. The token only ever
-travels inside an `httpOnly` cookie and in the page's own markup, so a form on
-another origin — which would still carry the user's ambient cookies — cannot
-approve on their behalf. The route is not registered at all when consent is off,
+`consent_token` matching the session's server-side `state`. The token never
+leaves the server except in the page's own markup, so a form on another
+origin — which would still carry the user's ambient cookies — cannot approve on
+their behalf. The route is not registered at all when consent is off,
 and a decided session is consumed, so an approval cannot be replayed for a second
 code.
 
@@ -917,3 +917,12 @@ DATABASE_URL=postgresql://user:password@localhost:5432/oauth_db
 5. **Cookies not sent back**: the IdP's redirect URI host must match
    `serverUrl` exactly — cookies set on `localhost` are not sent to
    `127.0.0.1`.
+6. **`400 Invalid state parameter` on the callback**: `/auth/authorize` sends
+   the IdP a fresh random `state` and keeps it in the `oauth_state` cookie
+   (`httpOnly`, `SameSite=Lax`, it lives as long as `oauthSessionExpiresIn`);
+   the callback only accepts the IdP's answer when its `state` is that cookie's
+   value, and spends the cookie either way. This binds the sign-in to the
+   browser that started it, so nobody can make a user finish it with their own
+   IdP account. The usual causes are a newer sign-in started in another tab,
+   an expired cookie, or a custom IdP strategy that does not return the
+   `state` it was given. Start the sign-in again.

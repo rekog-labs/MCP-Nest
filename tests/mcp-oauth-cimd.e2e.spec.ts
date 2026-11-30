@@ -53,9 +53,12 @@ const MockProvider: OAuthProviderConfig = {
       this._verify = verify;
     }
 
-    authenticate(this: any, req: any) {
+    authenticate(this: any, req: any, options?: { state?: string }) {
       if (!String(req.url).includes('/callback')) {
-        this.redirect('https://mock-idp.example/authorize');
+        // Like a real IdP, hand the `state` back on the way to the callback.
+        const idp = new URL('https://mock-idp.example/authorize');
+        if (options?.state) idp.searchParams.set('state', options.state);
+        this.redirect(idp.toString());
         return;
       }
       this._verify(
@@ -224,6 +227,11 @@ function pkcePair(): { verifier: string; challenge: string } {
     verifier,
     challenge: createHash('sha256').update(verifier).digest('base64url'),
   };
+}
+
+/** The `state` this server sent to the IdP, read off the `/authorize` redirect. */
+function idpState(authorizeResponse: request.Response): string {
+  return new URL(authorizeResponse.headers.location).searchParams.get('state')!;
 }
 
 function cookieHeader(response: request.Response): string {
@@ -795,7 +803,7 @@ describe('E2E: OAuth Client ID Metadata Documents', () => {
       const consentPage = await request(harness.app.getHttpServer())
         .get('/auth/callback')
         .set('Cookie', cookies)
-        .query({ code: 'idp-code', state: 'ignored' })
+        .query({ code: 'idp-code', state: idpState(authorizeResponse) })
         .expect(200);
 
       // The consent screen names the client from its document, shows the
@@ -874,7 +882,7 @@ describe('E2E: OAuth Client ID Metadata Documents', () => {
       const consentPage = await request(harness.app.getHttpServer())
         .get('/auth/callback')
         .set('Cookie', cookies)
-        .query({ code: 'idp-code', state: 'ignored' })
+        .query({ code: 'idp-code', state: idpState(authorizeResponse) })
         .expect(200);
       expect(consentPage.text).toContain(redirectUri);
 
@@ -938,7 +946,7 @@ describe('E2E: OAuth Client ID Metadata Documents', () => {
       const consentPage = await request(harness.app.getHttpServer())
         .get('/auth/callback')
         .set('Cookie', cookies)
-        .query({ code: 'idp-code', state: 'ignored' })
+        .query({ code: 'idp-code', state: idpState(authorizeResponse) })
         .expect(200);
       const approved = await request(harness.app.getHttpServer())
         .post('/auth/consent')
@@ -989,7 +997,7 @@ describe('E2E: OAuth Client ID Metadata Documents', () => {
       const consentPage = await request(harness.app.getHttpServer())
         .get('/auth/callback')
         .set('Cookie', cookies)
-        .query({ code: 'idp-code', state: 'ignored' })
+        .query({ code: 'idp-code', state: idpState(authorizeResponse) })
         .expect(200);
 
       const approved = await request(harness.app.getHttpServer())

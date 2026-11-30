@@ -36,13 +36,21 @@ export const LocalFakeIdpProvider: OAuthProviderConfig = {
       this._verify = verify;
     }
 
-    authenticate(this: any, req: { url?: string }) {
+    authenticate(
+      this: any,
+      req: { url?: string },
+      options?: { state?: string },
+    ) {
       const isCallback = String(req.url ?? '').includes('/callback');
 
       if (!isCallback) {
-        // Stand in for the provider's own login page: bounce straight back.
+        // Stand in for the provider's own login page: bounce straight back,
+        // returning the `state` as a real IdP does (the callback requires it).
         const target = new URL(this.callbackURL);
         target.searchParams.set('code', 'fake-idp-authorization-code');
+        if (options?.state) {
+          target.searchParams.set('state', options.state);
+        }
         this.redirect(target.toString());
         return;
       }

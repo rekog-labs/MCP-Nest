@@ -6,7 +6,8 @@
  *  - RFC 8707 §2 token audience/issuer/type validation on the bearer path,
  *  - narrowing of client-requested `scope` to what the server actually declares,
  *  - the RFC 9207 `iss` parameter on authorization responses, and
- *  - the canonical-issuer bootstrap check.
+ *  - the canonical-issuer bootstrap check, and
+ *  - the `state` of the upstream IdP step bound to the browser (login CSRF).
  *
  * Tier 3:
  *  - mandatory PKCE with S256 only, plus the `requirePkce: false` escape hatch,
@@ -65,6 +66,9 @@ const DECLARED_SCOPE = 'reports:read';
 /** A scope no tool asks for and no metadata lists — strict mode must drop it. */
 const UNDECLARED_SCOPE = 'evil:admin';
 
+/** How often the mock strategy reached its callback leg (the code exchange). */
+let idpCodeExchanges = 0;
+
 /**
  * Passport mock that drives the *whole* handshake, not just the outbound leg:
  * on `/authorize` it bounces to a fake IdP, on `/callback` it completes the
@@ -82,11 +86,16 @@ const MockProvider: OAuthProviderConfig = {
       this._verify = verify;
     }
 
-    authenticate(this: any, req: any) {
+    authenticate(this: any, req: any, options?: { state?: string }) {
       if (!String(req.url).includes('/callback')) {
-        this.redirect('https://mock-idp.example/authorize');
+        // Like a real IdP, hand the `state` back on the way to the callback.
+        const idp = new URL('https://mock-idp.example/authorize');
+        if (options?.state) idp.searchParams.set('state', options.state);
+        this.redirect(idp.toString());
         return;
       }
+      // Where a real strategy would exchange the IdP's code.
+      idpCodeExchanges++;
       this._verify(
         'provider-access-token',
         'provider-refresh-token',
@@ -193,6 +202,11 @@ function pkcePair(): { verifier: string; challenge: string } {
     verifier,
     challenge: createHash('sha256').update(verifier).digest('base64url'),
   };
+}
+
+/** The `state` this server sent to the IdP, read off the `/authorize` redirect. */
+function idpState(authorizeResponse: request.Response): string {
+  return new URL(authorizeResponse.headers.location).searchParams.get('state')!;
 }
 
 /** Collapse a `set-cookie` header into something re-sendable as `Cookie`. */
@@ -379,7 +393,7 @@ describe('E2E: OAuth authorization security', () => {
       const callbackResponse = await request(harness.app.getHttpServer())
         .get('/auth/callback')
         .set('Cookie', cookieHeader(authorizeResponse))
-        .query({ code: 'idp-code', state: 'ignored' })
+        .query({ code: 'idp-code', state: idpState(authorizeResponse) })
         .expect(302);
 
       const location = new URL(callbackResponse.headers.location);
@@ -504,7 +518,7 @@ describe('E2E: OAuth authorization security', () => {
       const callbackResponse = await request(harness.app.getHttpServer())
         .get('/auth/callback')
         .set('Cookie', cookieHeader(authorizeResponse))
-        .query({ code: 'idp-code', state: 'ignored' })
+        .query({ code: 'idp-code', state: idpState(authorizeResponse) })
         .expect(302);
 
       const location = new URL(callbackResponse.headers.location);
@@ -556,6 +570,158 @@ describe('E2E: OAuth authorization security', () => {
           state: 'state-error',
         })
         .expect(400);
+    });
+  });
+
+  describe('Upstream IdP state is bound to the browser', () => {
+    let harness: Harness;
+    let client: OAuthClient;
+
+    beforeAll(async () => {
+      harness = await bootstrap();
+      client = await registerClient(harness.app);
+    });
+
+    afterAll(async () => {
+      await harness.app.close();
+    });
+
+    function startSignIn(clientState = 'client-state') {
+      return request(harness.app.getHttpServer())
+        .get('/auth/authorize')
+        .query({
+          response_type: 'code',
+          client_id: client.client_id,
+          redirect_uri: REDIRECT_URI,
+          code_challenge: pkcePair().challenge,
+          code_challenge_method: 'S256',
+          state: clientState,
+        })
+        .expect(302);
+    }
+
+    function setCookie(response: request.Response, name: string): string {
+      const raw = response.headers['set-cookie'] as unknown as
+        | string[]
+        | undefined;
+      return (raw ?? []).find((c) => c.startsWith(`${name}=`)) ?? '';
+    }
+
+    /** Every refusal: a 400, no code exchanged, nothing minted, cookie gone. */
+    async function expectRefused(callback: request.Test) {
+      const storeAuthCode = jest.spyOn(harness.store, 'storeAuthCode');
+      const upsertUserProfile = jest.spyOn(harness.store, 'upsertUserProfile');
+      const exchangesBefore = idpCodeExchanges;
+      try {
+        const response = await callback.expect(400);
+        expect(response.body.message).toBe('Invalid state parameter');
+        expect(response.headers.location).toBeUndefined();
+        expect(idpCodeExchanges).toBe(exchangesBefore);
+        expect(storeAuthCode).not.toHaveBeenCalled();
+        expect(upsertUserProfile).not.toHaveBeenCalled();
+        expect(setCookie(response, 'oauth_state')).toMatch(
+          /^oauth_state=;.*Expires=Thu, 01 Jan 1970/,
+        );
+      } finally {
+        storeAuthCode.mockRestore();
+        upsertUserProfile.mockRestore();
+      }
+    }
+
+    it('sends the IdP a fresh state that equals the httpOnly, SameSite=Lax cookie', async () => {
+      const first = await startSignIn();
+      const second = await startSignIn();
+
+      const sent = idpState(first);
+      expect(sent).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      expect(sent).toBe(cookieValue(first, 'oauth_state'));
+      expect(sent).not.toBe('client-state');
+      expect(idpState(second)).not.toBe(sent);
+
+      const cookie = setCookie(first, 'oauth_state');
+      expect(cookie).toContain('HttpOnly');
+      expect(cookie).toContain('SameSite=Lax');
+      expect(cookie).toMatch(/Max-Age=\d+/);
+    });
+
+    it('refuses a callback whose state is not the one of this browser', async () => {
+      // Another browser's sign-in: its state is valid, just not ours.
+      const other = await startSignIn('other-client-state');
+      const ours = await startSignIn();
+
+      await expectRefused(
+        request(harness.app.getHttpServer())
+          .get('/auth/callback')
+          .set('Cookie', cookieHeader(ours))
+          .query({ code: 'other-idp-code', state: idpState(other) }),
+      );
+
+      // The session is untouched, but the state cookie is spent: the right
+      // state alone no longer completes it without a new /authorize.
+      await expectRefused(
+        request(harness.app.getHttpServer())
+          .get('/auth/callback')
+          .set(
+            'Cookie',
+            `oauth_session=${cookieValue(ours, 'oauth_session')}`,
+          )
+          .query({ code: 'idp-code', state: idpState(ours) }),
+      );
+    });
+
+    it('refuses a callback with no state cookie', async () => {
+      const ours = await startSignIn();
+
+      await expectRefused(
+        request(harness.app.getHttpServer())
+          .get('/auth/callback')
+          .set(
+            'Cookie',
+            `oauth_session=${cookieValue(ours, 'oauth_session')}`,
+          )
+          .query({ code: 'idp-code', state: idpState(ours) }),
+      );
+    });
+
+    it('refuses a callback with no state, or a repeated one', async () => {
+      const ours = await startSignIn();
+
+      await expectRefused(
+        request(harness.app.getHttpServer())
+          .get('/auth/callback')
+          .set('Cookie', cookieHeader(ours))
+          .query({ code: 'idp-code' }),
+      );
+      await expectRefused(
+        request(harness.app.getHttpServer())
+          .get('/auth/callback')
+          .set('Cookie', cookieHeader(ours))
+          .query(
+            `code=idp-code&state=${idpState(ours)}&state=${idpState(ours)}`,
+          ),
+      );
+    });
+
+    it('completes the sign-in when the state matches, and spends the cookie', async () => {
+      const ours = await startSignIn();
+      const exchangesBefore = idpCodeExchanges;
+
+      const callback = await request(harness.app.getHttpServer())
+        .get('/auth/callback')
+        .set('Cookie', cookieHeader(ours))
+        .query({ code: 'idp-code', state: idpState(ours) })
+        .expect(302);
+
+      expect(idpCodeExchanges).toBe(exchangesBefore + 1);
+      const location = new URL(callback.headers.location);
+      expect(`${location.origin}${location.pathname}`).toBe(REDIRECT_URI);
+      expect(location.searchParams.get('state')).toBe('client-state');
+      expect(
+        await harness.store.getAuthCode(location.searchParams.get('code')!),
+      ).toBeDefined();
+      expect(setCookie(callback, 'oauth_state')).toMatch(
+        /^oauth_state=;.*Expires=Thu, 01 Jan 1970/,
+      );
     });
   });
 
@@ -757,7 +923,7 @@ describe('E2E: OAuth authorization security', () => {
       const callbackResponse = await request(harness.app.getHttpServer())
         .get('/auth/callback')
         .set('Cookie', cookieHeader(authorizeResponse))
-        .query({ code: 'idp-code', state: 'ignored' })
+        .query({ code: 'idp-code', state: idpState(authorizeResponse) })
         .expect(302);
 
       const authCode = new URL(
@@ -794,7 +960,7 @@ describe('E2E: OAuth authorization security', () => {
       const callbackResponse = await request(harness.app.getHttpServer())
         .get('/auth/callback')
         .set('Cookie', cookieHeader(authorizeResponse))
-        .query({ code: 'idp-code', state: 'ignored' })
+        .query({ code: 'idp-code', state: idpState(authorizeResponse) })
         .expect(302);
 
       const authCode = new URL(
@@ -917,7 +1083,7 @@ describe('E2E: OAuth authorization security', () => {
       const callbackResponse = await request(harness.app.getHttpServer())
         .get('/auth/callback')
         .set('Cookie', cookieHeader(authorizeResponse))
-        .query({ code: 'idp-code', state: 'ignored' })
+        .query({ code: 'idp-code', state: idpState(authorizeResponse) })
         .expect(302);
 
       const authCode = new URL(
@@ -953,7 +1119,7 @@ describe('E2E: OAuth authorization security', () => {
       const callbackResponse = await request(harness.app.getHttpServer())
         .get('/auth/callback')
         .set('Cookie', cookieHeader(authorizeResponse))
-        .query({ code: 'idp-code', state: 'ignored' })
+        .query({ code: 'idp-code', state: idpState(authorizeResponse) })
         .expect(302);
 
       const authCode = new URL(
