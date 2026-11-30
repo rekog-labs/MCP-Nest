@@ -263,7 +263,11 @@ new McpStrategy({ /* … */ skills: { source } });
 `skillEntry(path, files)` from the SDK builds a valid entry — digests, sizes,
 frontmatter — from one skill's files. A custom `source` is the whole catalog:
 it cannot be combined with `sources` or `registerSkills()`, and
-`reloadSkills()` then only sends the change notification.
+`reloadSkills()` then only sends the change notification. A `SkillSource` given
+anywhere else (`skills: source`, in `sources`, to `registerSkills()`) fails at
+startup or at the call with a hint to use `skills: { source }`. Do not pass an
+SDK `SkillsExtension` or `SkillCatalog` yourself: McpStrategy builds and
+attaches the extension.
 
 ## Options
 

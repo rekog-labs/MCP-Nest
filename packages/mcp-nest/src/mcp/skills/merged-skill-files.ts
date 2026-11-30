@@ -24,26 +24,30 @@ export function isSkillFiles(value: unknown): value is SkillFiles {
     typeof value === 'object' &&
     value !== null &&
     !isDefinedSkill(value) &&
-    !looksLikeSkillSource(value) &&
     typeof (value as SkillFiles).list === 'function' &&
     typeof (value as SkillFiles).read === 'function'
   );
 }
 
 /**
- * An SDK `SkillSource` (a custom catalog, or a `SkillCatalog`) also has `list`
- * and `read`, but answers for whole skills, not files; it is told apart by its
- * `get`.
+ * An SDK `SkillsExtension` or `SkillCatalog`: an extension that MCP-Nest builds
+ * and attaches itself, so never something to pass in. Neither a skill source
+ * nor `McpSkillsOptions` has an `attach()`.
  */
-export function looksLikeSkillSource(value: unknown): boolean {
+export function isSkillsExtension(value: unknown): boolean {
   return (
     typeof value === 'object' &&
     value !== null &&
-    typeof (value as { get?: unknown }).get === 'function' &&
-    typeof (value as { list?: unknown }).list === 'function' &&
-    typeof (value as { read?: unknown }).read === 'function'
+    typeof (value as { attach?: unknown }).attach === 'function'
   );
 }
+
+export const SKILLS_EXTENSION_PASSED =
+  'An SDK SkillsExtension or SkillCatalog cannot be passed to McpStrategy: it ' +
+  'builds and attaches the extension itself. Pass what it is built from ' +
+  'instead: folders, defineSkill() results or SkillFiles adapters as ' +
+  '`skills` (or `registerSkills()`), or a custom SkillSource as ' +
+  '`skills: { source }`.';
 
 /** A source as one scan sees it: storage, optionally mounted under a folder name. */
 interface ResolvedSource {
@@ -93,13 +97,7 @@ export class MergedSkillFiles implements SkillFiles {
   }
 
   add(input: McpSkillInput): void {
-    if (looksLikeSkillSource(input)) {
-      throw new TypeError(
-        'A SkillSource (an object with get/list/read) is a whole catalog, not ' +
-          'a skill source: pass it as `skills: { source }`, not as a folder, ' +
-          'defineSkill() or SkillFiles adapter.',
-      );
-    }
+    if (isSkillsExtension(input)) throw new TypeError(SKILLS_EXTENSION_PASSED);
     if (typeof input !== 'string' && !isDefinedSkill(input) && !isSkillFiles(input)) {
       throw new TypeError(
         'A skill source is a folder path, a defineSkill() result, or a ' +
@@ -109,11 +107,17 @@ export class MergedSkillFiles implements SkillFiles {
     if (!this.inputs.includes(input)) this.inputs.push(input);
   }
 
-  remove(input: McpSkillInput): boolean {
+  /** Takes `input` out; returns the position it had, or -1 if it was not in. */
+  remove(input: McpSkillInput): number {
     const index = this.inputs.indexOf(input);
-    if (index === -1) return false;
-    this.inputs.splice(index, 1);
-    return true;
+    if (index !== -1) this.inputs.splice(index, 1);
+    return index;
+  }
+
+  /** Puts a removed `input` back at the position {@link remove} returned. */
+  restore(input: McpSkillInput, index: number): void {
+    if (this.inputs.includes(input)) return;
+    this.inputs.splice(Math.min(index, this.inputs.length), 0, input);
   }
 
   async list(dir: string): Promise<SkillFileEntry[]> {
@@ -177,7 +181,9 @@ export class MergedSkillFiles implements SkillFiles {
       );
     };
 
-    for (const input of this.inputs) {
+    // A copy: add() and remove() do not wait for a scan in progress, and an
+    // array changed under this loop would skip or repeat a source.
+    for (const input of [...this.inputs]) {
       const label = describe(input);
       const source = await resolveSource(input);
       if (source.mountAt !== undefined) {
@@ -189,7 +195,16 @@ export class MergedSkillFiles implements SkillFiles {
         });
         continue;
       }
-      for (const entry of await source.files.list('')) {
+      const entries: unknown = await source.files.list('');
+      if (!Array.isArray(entries)) {
+        throw new TypeError(
+          `${label}: list('') returned ${describeValue(entries)}, not an ` +
+            'array of file entries. If this object is a SkillSource (get, ' +
+            'list and read answer for whole skills), pass it as ' +
+            '`skills: { source }`.',
+        );
+      }
+      for (const entry of entries as SkillFileEntry[]) {
         claim(entry.name, {
           files: source.files,
           mounted: false,
@@ -208,6 +223,12 @@ function describe(input: McpSkillInput): string {
   if (typeof input === 'string') return `folder ${resolve(input)}`;
   if (isDefinedSkill(input)) return `defineSkill('${input.name}')`;
   return 'a SkillFiles adapter';
+}
+
+function describeValue(value: unknown): string {
+  if (value === null || typeof value !== 'object') return String(value);
+  const keys = Object.keys(value);
+  return keys.length ? `an object with ${keys.join(', ')}` : 'an empty object';
 }
 
 async function resolveSource(input: McpSkillInput): Promise<ResolvedSource> {

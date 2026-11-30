@@ -20,9 +20,10 @@ import { isDefinedSkill } from './define-skill';
 import { loadSdkSkills } from './load-sdk-skills';
 import {
   isSkillFiles,
-  looksLikeSkillSource,
+  isSkillsExtension,
   McpSkillInput,
   MergedSkillFiles,
+  SKILLS_EXTENSION_PASSED,
 } from './merged-skill-files';
 
 /**
@@ -73,11 +74,8 @@ export function normalizeSkillsOption(
 ): McpSkillsOptions {
   if (option === undefined) return {};
   if (Array.isArray(option)) return { sources: option };
-  // A SkillSource is not a valid input either; it is routed as one so that it
-  // fails with a hint, rather than being read as an empty options object.
-  if (looksLikeSkillSource(option)) {
-    return { sources: [option as unknown as McpSkillInput] };
-  }
+  // Not an options object either: without this it would read as one, empty.
+  if (isSkillsExtension(option)) throw new TypeError(SKILLS_EXTENSION_PASSED);
   if (
     typeof option === 'string' ||
     isDefinedSkill(option) ||
@@ -179,15 +177,22 @@ export class McpSkills {
 
   async remove(inputs: McpSkillInput[]): Promise<void> {
     this.assertCatalogMode('removeSkills()');
-    const removed = inputs.filter((input) => this.merged.remove(input));
+    const removed: { input: McpSkillInput; index: number }[] = [];
+    for (const input of inputs) {
+      const index = this.merged.remove(input);
+      if (index !== -1) removed.push({ input, index });
+    }
     if (!this.started || removed.length === 0 || !this.catalog) return;
 
     try {
       await this.enqueue(() => this.buildOrReload());
     } catch (error) {
       // The previous catalog is still the one being served, and it still holds
-      // these sources' skills; put them back so that the next reload does.
-      for (const input of removed) this.merged.add(input);
+      // these sources' skills; put them back where they were so that the next
+      // reload does too. Last removed first, so each index is the one it had.
+      for (const { input, index } of removed.reverse()) {
+        this.merged.restore(input, index);
+      }
       throw error;
     }
   }
