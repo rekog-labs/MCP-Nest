@@ -547,7 +547,7 @@ Legacy clients cannot fall forward to a newer revision, so on `modern-only` /
 `legacy: 'reject'` that error is the only diagnostic an old client will surface.
 Prefer the defaults unless you have a reason not to.
 
-The modern era requires MCP SDK `2.0.0-beta.5` or newer. See
+`@rekog/mcp-nest` requires MCP SDK `2.4.0` or newer (`server` and `core`). See
 [Protocol Revisions & Dual-Era Serving](protocol-revisions.md) for the era-aware
 `Context` accessors, the `logLevel` opt-in for modern-era logging, testing
 recipes, and the one genuine breaking edge (`elicitInput`/sampling).

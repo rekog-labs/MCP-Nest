@@ -47,17 +47,18 @@ npm install @rekog/mcp-nest \
 
 | | Before (v1) | After (v2) |
 | --- | --- | --- |
-| MCP SDK | `@modelcontextprotocol/sdk@>=1.10.0` | `@modelcontextprotocol/{core,node,server}` — **v2, `2.0.0-beta.5` minimum** |
+| MCP SDK | `@modelcontextprotocol/sdk@>=1.10.0` | `@modelcontextprotocol/{core,node,server}` — **v2, `server` and `core` `2.4.0` minimum** |
 | Nest microservices | not used | `@nestjs/microservices` — **required**, it's how the strategy attaches |
 | OAuth server | bundled in `@rekog/mcp-nest` | separate package `@rekog/mcp-nest-auth` |
 | `zod` | `^4` | `^4` (unchanged; and `parameters` now also accepts any Standard Schema or raw JSON Schema) |
 | `express` / `@nestjs/platform-fastify` | peer / optional peer | both optional peers (only `import type` is used from `express`) |
 
-**`2.0.0-beta.5` is the minimum SDK version.** It is the first release matching
-the *final* `2026-07-28` wire; `beta.4` ships the pre-final shape and is
-interop-broken against conforming peers. The declared peer range
-(`^2.0.0-beta.5`) also accepts later `2.0.0-beta.x`, `2.0.0-rc.x`, and the
-eventual stable `2.0.0`/`2.x`.
+**`2.4.0` is the minimum version of `@modelcontextprotocol/server` and
+`@modelcontextprotocol/core`** (peer range `^2.4.0`). It is the first release
+with the Skills extension, which the package imports. `@modelcontextprotocol/node`
+keeps the range `^2.0.0-beta.5`. The final `2026-07-28` wire itself arrived in
+`2.0.0-beta.5`; `beta.4` ships the pre-final shape and is interop-broken against
+conforming peers.
 
 > Don't read `LATEST_PROTOCOL_VERSION` from the SDK as "the newest revision
 > MCP-Nest speaks" — it is `2025-11-25`. The modern revision string

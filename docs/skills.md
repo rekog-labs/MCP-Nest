@@ -342,9 +342,8 @@ const policy = await skills.read(entries[0], 'references/refund-policy.md');
 - **A server that starts without skills** declares the extension once the first
   one is registered — for new sessions and every `2026-07-28` request. A
   2025-era session opened earlier keeps the capabilities it negotiated.
-- **Requires `@modelcontextprotocol/server` 2.4.0 or newer.** The SDK's skills
-  module is loaded only when a strategy has skills, so apps on an older SDK are
-  unaffected until they use the option.
+- **Requires `@modelcontextprotocol/server` 2.4.0 or newer**, the first release
+  with the Skills extension. That is the floor of the package's peer range.
 - **Do not attach the SDK extension yourself** (`loadSkills(dir).attach(server)`
   in a `serverMutator`). The strategy binds its own resource handlers, so the
   skill files would be listed but unreadable. Use the `skills` option.

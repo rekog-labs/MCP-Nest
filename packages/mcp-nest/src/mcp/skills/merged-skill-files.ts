@@ -1,11 +1,12 @@
 import { stat } from 'node:fs/promises';
 import { basename, resolve } from 'node:path';
-import type {
-  SkillFileEntry,
-  SkillFiles,
+import {
+  memorySkillFiles,
+  type SkillFileEntry,
+  type SkillFiles,
 } from '@modelcontextprotocol/server/ext/skills';
+import { nodeSkillFiles } from '@modelcontextprotocol/server/ext/skills/node';
 import { DefinedSkill, isDefinedSkill } from './define-skill';
-import { loadSdkSkills } from './load-sdk-skills';
 
 /**
  * One place skills come from:
@@ -232,11 +233,9 @@ function describeValue(value: unknown): string {
 }
 
 async function resolveSource(input: McpSkillInput): Promise<ResolvedSource> {
-  const sdk = loadSdkSkills();
-
   if (isDefinedSkill(input)) {
     return {
-      files: sdk.memorySkillFiles({ ...input.files }),
+      files: memorySkillFiles({ ...input.files }),
       mountAt: input.name,
     };
   }
@@ -255,7 +254,7 @@ async function resolveSource(input: McpSkillInput): Promise<ResolvedSource> {
     );
   }
 
-  const files = sdk.nodeSkillFiles(root);
+  const files = nodeSkillFiles(root);
   // A folder with SKILL.md directly inside is one skill, not a folder of
   // skills. Its name is its folder name, as the Agent Skills format requires.
   const entries = await files.list('');

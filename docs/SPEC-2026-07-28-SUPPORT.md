@@ -94,8 +94,8 @@ beta.5 matches the final revision.
 - [x] `npm test` → 357 pass · `npm run e2e:local` → 168 pass
 - [x] Bump the same ranges in `examples/*/package.json` (perf-benchmark, server-mutation,
       server-examples, custom-controllers, external-authorization-server-casdoor)
-- [ ] Decide the published peer range: `^2.0.0-beta.5` only matches `2.0.0-beta.x` — a move to
-      `2.0.0-rc`/`2.0.0` needs an explicit range edit, not just an install
+- [x] Decide the published peer range: `@modelcontextprotocol/server` and `core` are
+      `^2.4.0` (the Skills extension); `node` stays `^2.0.0-beta.5`
 
 What changed in beta.5 (spec PR #3002, the final revision):
 - `serverInfo` moves **out of** the `DiscoverResult` body **into** result `_meta` under
