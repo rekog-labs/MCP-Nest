@@ -29,6 +29,26 @@ export function isSkillFiles(value: unknown): value is SkillFiles {
   );
 }
 
+/**
+ * An SDK `SkillsExtension` or `SkillCatalog`: an extension that MCP-Nest builds
+ * and attaches itself, so never something to pass in. Neither a skill source
+ * nor `McpSkillsOptions` has an `attach()`.
+ */
+export function isSkillsExtension(value: unknown): boolean {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as { attach?: unknown }).attach === 'function'
+  );
+}
+
+export const SKILLS_EXTENSION_PASSED =
+  'An SDK SkillsExtension or SkillCatalog cannot be passed to McpStrategy: it ' +
+  'builds and attaches the extension itself. Pass what it is built from ' +
+  'instead: folders, defineSkill() results or SkillFiles adapters as ' +
+  '`skills` (or `registerSkills()`), or a custom SkillSource as ' +
+  '`skills: { source }`.';
+
 /** A source as one scan sees it: storage, optionally mounted under a folder name. */
 interface ResolvedSource {
   files: SkillFiles;
@@ -59,7 +79,14 @@ interface Route {
  */
 export class MergedSkillFiles implements SkillFiles {
   private readonly inputs: McpSkillInput[] = [];
+  /** The routing table of the latest scan, which may still be in progress. */
   private routes?: Map<string, Route>;
+  /**
+   * The routing table of the scan the served catalog was built from. Reads fall
+   * back to it while a newer scan is pending, and {@link rollback} restores it
+   * when that scan fails, so the served catalog stays readable either way.
+   */
+  private committed?: Map<string, Route>;
 
   get size(): number {
     return this.inputs.length;
@@ -70,6 +97,7 @@ export class MergedSkillFiles implements SkillFiles {
   }
 
   add(input: McpSkillInput): void {
+    if (isSkillsExtension(input)) throw new TypeError(SKILLS_EXTENSION_PASSED);
     if (typeof input !== 'string' && !isDefinedSkill(input) && !isSkillFiles(input)) {
       throw new TypeError(
         'A skill source is a folder path, a defineSkill() result, or a ' +
@@ -79,11 +107,17 @@ export class MergedSkillFiles implements SkillFiles {
     if (!this.inputs.includes(input)) this.inputs.push(input);
   }
 
-  remove(input: McpSkillInput): boolean {
+  /** Takes `input` out; returns the position it had, or -1 if it was not in. */
+  remove(input: McpSkillInput): number {
     const index = this.inputs.indexOf(input);
-    if (index === -1) return false;
-    this.inputs.splice(index, 1);
-    return true;
+    if (index !== -1) this.inputs.splice(index, 1);
+    return index;
+  }
+
+  /** Puts a removed `input` back at the position {@link remove} returned. */
+  restore(input: McpSkillInput, index: number): void {
+    if (this.inputs.includes(input)) return;
+    this.inputs.splice(Math.min(index, this.inputs.length), 0, input);
   }
 
   async list(dir: string): Promise<SkillFileEntry[]> {
@@ -104,7 +138,7 @@ export class MergedSkillFiles implements SkillFiles {
     const routes = this.routes ?? (await this.scan());
     const slash = path.indexOf('/');
     const top = slash === -1 ? path : path.slice(0, slash);
-    const route = routes.get(top);
+    const route = routes.get(top) ?? this.committed?.get(top);
     if (!route) throw new Error(`no such skill file or folder: ${path}`);
     if (!route.mounted) return { route, inner: path };
     return { route, inner: slash === -1 ? '' : path.slice(slash + 1) };
@@ -117,6 +151,16 @@ export class MergedSkillFiles implements SkillFiles {
    */
   async verify(): Promise<void> {
     await this.scan();
+  }
+
+  /** The catalog built from the latest scan is now the one served. */
+  commit(): void {
+    this.committed = this.routes;
+  }
+
+  /** The latest scan's catalog was not built: route as the served one does. */
+  rollback(): void {
+    this.routes = this.committed;
   }
 
   /** Re-resolves every source and swaps the routing table in one step. */
@@ -137,7 +181,9 @@ export class MergedSkillFiles implements SkillFiles {
       );
     };
 
-    for (const input of this.inputs) {
+    // A copy: add() and remove() do not wait for a scan in progress, and an
+    // array changed under this loop would skip or repeat a source.
+    for (const input of [...this.inputs]) {
       const label = describe(input);
       const source = await resolveSource(input);
       if (source.mountAt !== undefined) {
@@ -149,7 +195,16 @@ export class MergedSkillFiles implements SkillFiles {
         });
         continue;
       }
-      for (const entry of await source.files.list('')) {
+      const entries: unknown = await source.files.list('');
+      if (!Array.isArray(entries)) {
+        throw new TypeError(
+          `${label}: list('') returned ${describeValue(entries)}, not an ` +
+            'array of file entries. If this object is a SkillSource (get, ' +
+            'list and read answer for whole skills), pass it as ' +
+            '`skills: { source }`.',
+        );
+      }
+      for (const entry of entries as SkillFileEntry[]) {
         claim(entry.name, {
           files: source.files,
           mounted: false,
@@ -168,6 +223,12 @@ function describe(input: McpSkillInput): string {
   if (typeof input === 'string') return `folder ${resolve(input)}`;
   if (isDefinedSkill(input)) return `defineSkill('${input.name}')`;
   return 'a SkillFiles adapter';
+}
+
+function describeValue(value: unknown): string {
+  if (value === null || typeof value !== 'object') return String(value);
+  const keys = Object.keys(value);
+  return keys.length ? `an object with ${keys.join(', ')}` : 'an empty object';
 }
 
 async function resolveSource(input: McpSkillInput): Promise<ResolvedSource> {

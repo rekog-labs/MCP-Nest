@@ -22,8 +22,16 @@ import {
 import {
   memorySkillFiles,
   skillEntry,
+  SkillsExtension,
 } from '@modelcontextprotocol/server/ext/skills';
-import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+} from 'bun:test';
 import {
   defineSkill,
   MCP_STRATEGY,
@@ -965,6 +973,181 @@ describe('E2E: Skills over MCP — list_changed', () => {
   });
 });
 
+describe.each(ERAS)('E2E: Skills over MCP — a change that fails (%s era)', (era) => {
+  const keep = defineSkill({
+    name: 'keep',
+    description: 'A skill whose removal fails, because another skill is invalid.',
+    instructions: '# Keep',
+  });
+  const valid = '---\nname: other\ndescription: A valid skill.\n---\n\n# Other\n';
+  // memorySkillFiles() re-reads the record on every scan, so editing it is
+  // editing the storage.
+  const record: Record<string, string> = { 'other/SKILL.md': valid };
+  const other = memorySkillFiles(record);
+
+  let app: INestApplication;
+  let port: number;
+  let strategy: McpStrategy;
+
+  beforeAll(async () => {
+    ({ app, port, strategy } = await bootstrapMcpApp({
+      controllers: [],
+      skills: { sources: [keep, other], strict: true },
+    }));
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  // Each test starts from the same catalog, whatever the one before it did.
+  afterEach(async () => {
+    record['other/SKILL.md'] = valid;
+    await strategy.registerSkills(keep);
+    await strategy.reloadSkills();
+  });
+
+  const readKeep = async () => {
+    const client = await createEraClient(era, port);
+    try {
+      const result = await client.readResource({ uri: 'skill://keep/SKILL.md' });
+      return (result.contents[0] as { text: string }).text;
+    } finally {
+      await client.close();
+    }
+  };
+
+  it('keeps serving a skill whose removal failed, and can remove it later', async () => {
+    // The name no longer matches the folder: invalid, and an error under strict.
+    record['other/SKILL.md'] =
+      '---\nname: something-else\ndescription: Broken.\n---\n';
+    try {
+      await expect(strategy.removeSkills(keep)).rejects.toThrow();
+
+      expect(names(strategy.getSkills() as any)).toEqual(['keep', 'other']);
+      expect(await readKeep()).toContain('# Keep');
+    } finally {
+      record['other/SKILL.md'] = valid;
+    }
+
+    // The failed removal put the source back, so removing it again works.
+    await strategy.removeSkills(keep);
+    expect(names(strategy.getSkills() as any)).toEqual(['other']);
+  });
+
+  it('puts a source back at its own place after a failed removal', async () => {
+    // Two loose files of the same name: the first source's one is served, so
+    // the order of the sources is visible through it.
+    const first = memorySkillFiles({ 'NOTES.md': 'first' });
+    const last = memorySkillFiles({ 'NOTES.md': 'last' });
+    await strategy.registerSkills(first, last);
+    try {
+      record['other/SKILL.md'] =
+        '---\nname: something-else\ndescription: Broken.\n---\n';
+      await expect(strategy.removeSkills(first)).rejects.toThrow();
+      record['other/SKILL.md'] = valid;
+      await strategy.reloadSkills();
+      // `first` is back ahead of `last`, not appended after it.
+      expect(
+        new TextDecoder().decode(await (strategy as any).skills.merged.read('NOTES.md')),
+      ).toBe('first');
+    } finally {
+      record['other/SKILL.md'] = valid;
+      await strategy.removeSkills(first, last);
+    }
+  });
+
+  it('scans the sources as they were when the scan started', async () => {
+    const skill = (name: string) =>
+      memorySkillFiles({
+        [`${name}/SKILL.md`]: `---\nname: ${name}\ndescription: ${name}.\n---\n`,
+      });
+    const a = skill('race-a');
+    const c = skill('race-c');
+    // `b` holds the second scan of the reload (the SDK's own, after the
+    // pre-check) open until released, so a removal lands in the middle of it.
+    const bFiles = skill('race-b');
+    let scans = 0;
+    let entered!: () => void;
+    const inside = new Promise<void>((resolve) => (entered = resolve));
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const b = {
+      list: async (dir: string) => {
+        if (dir === '' && armed && ++scans === 2) {
+          entered();
+          await gate;
+        }
+        return bFiles.list(dir);
+      },
+      read: (path: string) => bFiles.read(path),
+    };
+    let armed = false;
+    await strategy.registerSkills(a, b, c);
+    try {
+      armed = true;
+      const reload = strategy
+        .reloadSkills()
+        .then(() => names(strategy.getSkills() as any));
+      await inside;
+      // `a` is already behind the scan; taking it out must not shift `c` past it.
+      const removal = strategy.removeSkills(a);
+      release();
+      expect(await reload).toEqual(['keep', 'other', 'race-a', 'race-b', 'race-c']);
+      await removal;
+      expect(names(strategy.getSkills() as any)).toEqual([
+        'keep',
+        'other',
+        'race-b',
+        'race-c',
+      ]);
+    } finally {
+      armed = false;
+      await strategy.removeSkills(a, b, c);
+    }
+  });
+
+  it('keeps every served skill readable when a reload fails', async () => {
+    record['other/SKILL.md'] =
+      '---\nname: something-else\ndescription: Broken.\n---\n';
+    try {
+      await expect(strategy.reloadSkills()).rejects.toThrow();
+      expect(names(strategy.getSkills() as any)).toEqual(['keep', 'other']);
+      expect(await readKeep()).toContain('# Keep');
+    } finally {
+      record['other/SKILL.md'] = valid;
+    }
+  });
+
+  it('accepts a SkillFiles adapter that has more methods than list and read', async () => {
+    const files = memorySkillFiles({
+      'extra/SKILL.md': '---\nname: extra\ndescription: Extra.\n---\n',
+    });
+    const adapter = {
+      list: (dir: string) => files.list(dir),
+      read: (path: string) => files.read(path),
+      get: (key: string) => key,
+    };
+    await strategy.registerSkills(adapter);
+    try {
+      expect(names(strategy.getSkills() as any)).toContain('extra');
+    } finally {
+      await strategy.removeSkills(adapter);
+    }
+  });
+
+  it('rejects a SkillSource passed to registerSkills(), with a hint', async () => {
+    const source = {
+      list: async () => ({ skills: [] }),
+      get: async () => undefined,
+      read: async () => undefined,
+    };
+    await expect(strategy.registerSkills(source as any)).rejects.toThrow(
+      /skills: \{ source \}/,
+    );
+  });
+});
+
 describe('Skills over MCP — configuration errors', () => {
   const start = (skills: any, extra: Record<string, unknown> = {}) =>
     bootstrapMcpApp({ controllers: [], skills, ...extra });
@@ -1021,6 +1204,50 @@ describe('Skills over MCP — configuration errors', () => {
     await expect(
       start(SKILLS_DIR, { capabilities: { resources: undefined } }),
     ).rejects.toThrow(/opts out of the `resources` capability/);
+  });
+
+  it('refuses a SkillSource passed where a skill source is expected, with a hint', async () => {
+    const source = {
+      list: async () => ({ skills: [] }),
+      get: async () => undefined,
+      read: async () => undefined,
+    };
+    for (const skills of [source, [source], { sources: [source] }]) {
+      await expect(start(skills)).rejects.toThrow(/skills: \{ source \}/);
+    }
+  });
+
+  it('refuses an SDK SkillsExtension or SkillCatalog, with a hint', async () => {
+    const catalog = await SkillsExtension.load(
+      memorySkillFiles({
+        'one/SKILL.md': '---\nname: one\ndescription: One.\n---\n',
+      }),
+    );
+    for (const skills of [catalog, [catalog], { sources: [catalog] }]) {
+      expect(
+        () =>
+          new McpStrategy({
+            name: 'extension-passed',
+            version: '0.0.1',
+            skills: skills as any,
+            transports: [new StreamableHttpTransport()],
+          }),
+      ).toThrow(/builds and attaches the extension itself/);
+    }
+  });
+
+  it('fails startup, not each request, when the SDK wires attach() differently', async () => {
+    // Stands in for an SDK minor release whose attach() no longer registers
+    // the skill namespace with registerResource().
+    const original = SkillsExtension.prototype.attach;
+    SkillsExtension.prototype.attach = function () {};
+    try {
+      await expect(start(SKILLS_DIR)).rejects.toThrow(
+        /wires its Skills extension differently/,
+      );
+    } finally {
+      SkillsExtension.prototype.attach = original;
+    }
   });
 
   it('refuses `sources` together with a custom `source`', () => {
