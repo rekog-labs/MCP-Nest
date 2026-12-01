@@ -229,6 +229,110 @@ export interface ClientIdMetadataDocumentOptions {
   maxDocumentBytes?: number;
 }
 
+/**
+ * What {@link OAuthUserModuleOptions.onAuthenticated} is told about the person
+ * and the grant it decides on.
+ */
+export interface OnAuthenticatedContext {
+  /**
+   * Where in the flow the decision is made:
+   *
+   * - `'sign_in'` — in the IdP callback, after the IdP accepted the person and
+   *   before anything else happens: no user profile is stored, no consent
+   *   screen is shown and no authorization code exists yet. A denial here is
+   *   the one the person sees, with its reason.
+   * - `'token'` — at the token endpoint, right before tokens are minted, for
+   *   the authorization code and for every refresh. The `subject` and `claims`
+   *   of the tokens come from this call.
+   */
+  stage: 'sign_in' | 'token';
+  /** The OAuth grant in progress. `'refresh_token'` only at the `'token'` stage. */
+  grant: 'authorization_code' | 'refresh_token';
+  /**
+   * The person, as `profileMapper` returned it. At the `'sign_in'` stage this is
+   * the fresh answer of the IdP; at the `'token'` stage it is the profile the
+   * store kept at sign-in. What comes back is up to the store: the TypeORM
+   * store keeps the `OAuthUserProfile` fields only, with `raw` as JSON, and an
+   * absent optional field may be `null`.
+   */
+  profile: OAuthUserProfile;
+  /** `OAuthProviderConfig.name` of the IdP that authenticated the person. */
+  provider: string;
+  /** The OAuth client (the MCP client) the grant is for. */
+  clientId: string;
+  /** The granted scope, space-delimited, after narrowing. May be empty. */
+  scope: string;
+  /** The MCP resource the grant is for (RFC 8707), when the client named one. */
+  resource?: string;
+}
+
+/** The answer of {@link OAuthUserModuleOptions.onAuthenticated}. */
+export type OnAuthenticatedResult =
+  | {
+      allow: true;
+      /**
+       * The `sub` of the access and refresh tokens, in place of the IdP
+       * username: usually the id of the person in the app's own user table.
+       * Used from the `'token'` stage.
+       */
+      subject?: string;
+      /**
+       * Extra claims for the access token, next to `user_data`: for example
+       * `{ roles: ['admin'] }`, which `@ToolRoles()` then reads. Used from the
+       * `'token'` stage. Plain JSON data only. Reserved names (`sub`, `iss`,
+       * `aud`, `exp`, `iat`, `nbf`, `jti`, `azp`, `client_id`, `scope`,
+       * `scopes`, `resource`, `type`, `user_data`, `user_profile_id`) cannot be
+       * set here; a result that names one, or that cannot be serialised,
+       * counts as a failed hook.
+       */
+      claims?: Record<string, unknown>;
+    }
+  | {
+      allow: false;
+      /**
+       * Why, in words the person can act on. Shown to them on the refusal page
+       * and sent to the client as `error_description`. Do not put anything in
+       * it that the person or the client must not read.
+       */
+      reason?: string;
+    };
+
+/**
+ * Everything the refusal page is given. Handed to
+ * {@link AccessDeniedOptions.render}; also what the built-in page works from.
+ */
+export interface AccessDeniedRenderContext {
+  /** The `reason` of the denial, or the generic text when the hook failed. */
+  reason: string;
+  /** The person the IdP authenticated and the hook refused. */
+  user: OAuthUserProfile;
+  /** The resolved client, when it could be loaded. */
+  client?: OAuthClient;
+  /** The `client_id` exactly as the client sent it. */
+  clientId: string;
+  /**
+   * Where the person goes next: the client's redirect URI carrying
+   * `error=access_denied`, `error_description`, `state` and `iss`
+   * (RFC 6749 §4.1.2.1). A page that does not link to it leaves the client
+   * waiting for an answer.
+   *
+   * Absent when the client's redirect URI has a scheme that must not be the
+   * target of a link on this server's origin (`javascript:`, `data:` and the
+   * like).
+   */
+  continueUrl?: string;
+}
+
+/** The page a person sees when {@link OAuthUserModuleOptions.onAuthenticated} refuses them. */
+export interface AccessDeniedOptions {
+  /**
+   * Replace the built-in page. Return a complete HTML document; it is sent with
+   * status `403` and `Content-Type: text/html`. Escape every value you
+   * interpolate, and link to {@link AccessDeniedRenderContext.continueUrl}.
+   */
+  render?: (context: AccessDeniedRenderContext) => string | Promise<string>;
+}
+
 /** {@link ConsentOptions} after defaults are applied. */
 export interface ResolvedConsentOptions extends ConsentOptions {
   enabled: boolean;
@@ -333,6 +437,40 @@ export interface OAuthUserModuleOptions {
    */
   requirePkce?: boolean;
 
+  /**
+   * Decide whether a person the IdP authenticated may sign in *here*, and
+   * optionally map them to the app's own user.
+   *
+   * Without it every account the IdP accepts gets an authorization code. With
+   * it the server asks, each time it is about to act for the person:
+   *
+   * 1. in the IdP callback (`stage: 'sign_in'`), before the user profile is
+   *    stored, before the consent screen and before the authorization code;
+   * 2. at the token endpoint (`stage: 'token'`), before tokens are minted for
+   *    the code and for every refresh, so a person who was removed or
+   *    deactivated stops getting new tokens.
+   *
+   * `{ allow: false, reason }` at sign-in shows the person a page with the
+   * reason and sends the client `error=access_denied` on its redirect URI; at
+   * the token endpoint it answers `invalid_grant`. A hook that throws, rejects
+   * or returns something else is a denial too (fail closed), logged, with a
+   * generic description.
+   *
+   * `{ allow: true, subject, claims }` sets the `sub` and extra claims of the
+   * tokens. They are taken from the `'token'` stage: nothing the hook returns
+   * is stored, so answer the same way at both stages (the simplest hook does
+   * not look at `stage`). Keep it fast and free of one-time side effects: it
+   * runs twice for a sign-in and once for every refresh.
+   *
+   * See "Deciding who may sign in" in `docs/built-in-authorization-server.md`.
+   */
+  onAuthenticated?: (
+    context: OnAuthenticatedContext,
+  ) => OnAuthenticatedResult | Promise<OnAuthenticatedResult>;
+
+  /** The page shown when {@link onAuthenticated} refuses a sign-in. */
+  accessDenied?: AccessDeniedOptions;
+
   /** Interactive consent screen. See {@link ConsentOptions}. */
   consent?: ConsentOptions;
 
@@ -398,4 +536,6 @@ export type OAuthModuleOptions = Required<
     cookieSecure: boolean;
     storeConfiguration?: StoreConfiguration;
     skipCookieParserCheck?: boolean;
+    onAuthenticated?: OAuthUserModuleOptions['onAuthenticated'];
+    accessDenied?: AccessDeniedOptions;
   };

@@ -2,6 +2,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { randomBytes } from 'crypto';
 import * as jwt from 'jsonwebtoken';
 import type { OAuthModuleOptions } from '../providers/oauth-provider.interface';
+import { RESERVED_CLAIMS } from './on-authenticated';
 
 export interface JwtPayload {
   sub: string; // user_id
@@ -87,7 +88,17 @@ export class JwtTokenService {
     clientId: string,
     scope = '',
     resource?: string,
-    extras?: { user_profile_id?: string; user_data?: any },
+    extras?: {
+      user_profile_id?: string;
+      user_data?: any;
+      /**
+       * Extra claims for the access token only (the `claims` of
+       * `onAuthenticated`). Reserved names are dropped, so no claim this
+       * server gives a meaning to can come from here. Not copied to the
+       * refresh token: the hook answers again at every refresh.
+       */
+      claims?: Record<string, unknown>;
+    },
   ): TokenPair {
     if (!resource) {
       throw new Error('Resource is required for token generation');
@@ -96,6 +107,11 @@ export class JwtTokenService {
     const jti = randomBytes(16).toString('hex'); // JWT ID for tracking
 
     const accessTokenPayload: any = {
+      ...Object.fromEntries(
+        Object.entries(extras?.claims ?? {}).filter(
+          ([name]) => !RESERVED_CLAIMS.has(name),
+        ),
+      ),
       sub: userId,
       azp: clientId, // Use azp instead of client_id
       iss: this.issuer,
