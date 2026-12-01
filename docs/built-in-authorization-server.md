@@ -449,10 +449,10 @@ no external assets, light and dark) and shows:
 - **Approve** / **Deny** buttons in a form that POSTs to `/<apiPrefix>/consent`.
 
 `POST /<apiPrefix>/consent` requires the `oauth_session` cookie *and* a hidden
-`consent_token` matching the session's server-side `state`. The token only ever
-travels inside an `httpOnly` cookie and in the page's own markup, so a form on
-another origin — which would still carry the user's ambient cookies — cannot
-approve on their behalf. The route is not registered at all when consent is off,
+`consent_token` matching the session's server-side `state`. The token never
+leaves the server except in the page's own markup, so a form on another
+origin — which would still carry the user's ambient cookies — cannot approve on
+their behalf. The route is not registered at all when consent is off,
 and a decided session is consumed, so an approval cannot be replayed for a second
 code.
 
@@ -856,6 +856,32 @@ export const CustomOAuthProvider: OAuthProviderConfig = {
 };
 ```
 
+**The `state` of the IdP step.** By default `/authorize` gives the strategy a
+fresh random `state` in the options of `authenticate()`, and `/callback` only
+accepts the IdP's answer when its `state` is that value (see troubleshooting
+item 6). A hand-written strategy must send that `state` to the IdP and return
+it to the callback. The strategies built on `passport-oauth2` (GitHub, Google,
+Azure AD) already do.
+
+Some strategies create and check `state` themselves: `passport-oauth2` with
+`state: true`, `pkce: true` or a `store`, `passport-openidconnect`, and
+`passport-auth0`. They ignore a `state` given to them, or cannot verify it, so
+with the default every sign-in fails. For such a strategy, set
+`stateManagedByStrategy: true` on the provider. This server then sends no
+`state` of its own and leaves the check to the strategy. These state stores
+need session support, so mount `express-session` too. Set the flag only for a
+strategy that really checks `state`: a strategy that checks nothing leaves the
+sign-in open to login CSRF.
+
+```typescript
+export const OidcProvider: OAuthProviderConfig = {
+  name: 'oidc',
+  strategy: OpenIDConnectStrategy, // passport-openidconnect
+  stateManagedByStrategy: true,
+  // …
+};
+```
+
 ## API Endpoints
 
 When `apiPrefix` is set to `'auth'`, the following endpoints are available:
@@ -917,3 +943,15 @@ DATABASE_URL=postgresql://user:password@localhost:5432/oauth_db
 5. **Cookies not sent back**: the IdP's redirect URI host must match
    `serverUrl` exactly — cookies set on `localhost` are not sent to
    `127.0.0.1`.
+6. **`400 Invalid state parameter` on the callback**: `/auth/authorize` sends
+   the IdP a fresh random `state` and keeps it in the `oauth_state` cookie
+   (`httpOnly`, `SameSite=Lax`, it lives as long as `oauthSessionExpiresIn`);
+   the callback only accepts the IdP's answer when its `state` is that cookie's
+   value, and spends the cookie when it matches. This binds the sign-in to the
+   browser that started it, so nobody can make a user finish it with their own
+   IdP account. The usual causes are a newer sign-in started in another tab,
+   an expired cookie, a sign-in started before an upgrade to this check, or a
+   custom IdP strategy that does not return the `state` it was given. Start
+   the sign-in again. A strategy that manages `state` itself fails on every
+   sign-in, with this error or with `400 Authentication failed`: set `stateManagedByStrategy: true` on its provider (see
+   [Custom Provider](#custom-provider)).

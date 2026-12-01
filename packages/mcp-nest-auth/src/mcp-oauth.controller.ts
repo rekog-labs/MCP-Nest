@@ -14,7 +14,7 @@ import {
   Req,
   Res,
 } from '@nestjs/common';
-import { createHash, randomBytes } from 'crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'crypto';
 import type {
   Request as ExpressRequest,
   NextFunction,
@@ -538,16 +538,32 @@ export function createMcpOAuthController(
         maxAge: this.options.oauthSessionExpiresIn,
       });
 
-      // Store state for passport
-      res.cookie('oauth_state', sessionState, {
+      // A strategy with its own state store creates and checks the `state` of
+      // the IdP step itself; one passed here would bypass that store.
+      if (this.options.provider.stateManagedByStrategy) {
+        passport.authenticate(this.strategyName)(req, res, next);
+        return;
+      }
+
+      // The `state` of the upstream leg (this server -> IdP). A fresh value of
+      // its own rather than the session `state`, which is the consent CSRF
+      // token and must not travel in URLs. The cookie binds it to this browser:
+      // `/callback` only accepts the IdP's answer when the `state` it carries is
+      // this cookie's value, so a browser cannot be made to finish its sign-in
+      // with an authorization code of another IdP account (login CSRF).
+      // `SameSite=Lax` still sends it on the IdP's top-level redirect back.
+      const idpState = randomBytes(32).toString('base64url');
+      res.cookie('oauth_state', idpState, {
         httpOnly: true,
         secure: this.isProduction,
+        sameSite: 'lax',
         maxAge: this.options.oauthSessionExpiresIn,
       });
 
-      // Redirect to the provider's auth endpoint
+      // Redirect to the provider's auth endpoint. A string `state` is sent as
+      // is; passport's own state store is not involved.
       passport.authenticate(this.strategyName, {
-        state: req.cookies?.oauth_state,
+        state: idpState,
       })(req, res, next);
     }
 
@@ -580,6 +596,25 @@ export function createMcpOAuthController(
       @Res() res: Response,
       @Next() next: NextFunction,
     ) {
+      // A missing middleware is a 500 naming the misconfiguration, not the
+      // state mismatch below that an empty `req.cookies` would otherwise cause.
+      this.assertCookieParserMounted(req);
+
+      // Bind the IdP's answer to the browser that started the sign-in: the
+      // `state` it returns must be the one `/authorize` put in this browser's
+      // `oauth_state` cookie. Checked before passport runs, so a mismatched
+      // answer never gets its code exchanged at the IdP. A match spends the
+      // cookie. A mismatch leaves it: a stray or forged callback must not
+      // cancel the sign-in this browser has in progress, and without the
+      // cookie's value nobody can forge a match. A strategy that manages its
+      // own state does this check in its state store instead.
+      if (!this.options.provider.stateManagedByStrategy) {
+        if (!stateMatches(req.query?.state, req.cookies?.oauth_state)) {
+          throw new BadRequestException('Invalid state parameter');
+        }
+        res.clearCookie('oauth_state');
+      }
+
       // Use a custom callback to handle the authentication result
       passport.authenticate(
         this.strategyName,
@@ -629,12 +664,6 @@ export function createMcpOAuthController(
         throw new BadRequestException('Invalid or expired OAuth session');
       }
 
-      // Verify state
-      const stateFromCookie = req.cookies?.oauth_state;
-      if (session.state !== stateFromCookie) {
-        throw new BadRequestException('Invalid state parameter');
-      }
-
       // Generate JWT for UI access
       const jwt = this.jwtTokenService.generateUserToken(
         user.profile.username,
@@ -647,9 +676,6 @@ export function createMcpOAuthController(
         secure: this.isProduction,
         maxAge: this.options.cookieMaxAge,
       });
-
-      // The passport state cookie has served its purpose either way.
-      res.clearCookie('oauth_state');
 
       // Persist user profile and get stable profile_id
       const user_profile_id = await this.store.upsertUserProfile(
@@ -791,9 +817,10 @@ export function createMcpOAuthController(
         // is what `normalizeEndpoint` produces), so one is put back here — a
         // relative action would resolve against `/callback` and 404.
         formAction: `/${normalizeEndpoint(endpoints.consent ?? '')}`,
-        // The session `state` is already a 32-byte random value that only ever
-        // travels in httpOnly cookies, so it doubles as the CSRF token: a
-        // cross-site form cannot read it, and without it `POST /consent` refuses.
+        // The session `state` is already a 32-byte random value that never
+        // leaves the server except in this page, so it doubles as the CSRF
+        // token: a cross-site form cannot read it, and without it
+        // `POST /consent` refuses.
         csrfToken: session.state,
       });
 
@@ -1316,6 +1343,24 @@ export function createMcpOAuthController(
   }
 
   return McpOAuthController;
+}
+
+/**
+ * Whether the `state` the IdP returned is the one this browser was given.
+ * Constant time; anything but a non-empty string on both sides is a mismatch
+ * (a repeated `?state=` arrives as an array).
+ */
+function stateMatches(received: unknown, expected: unknown): boolean {
+  if (
+    typeof received !== 'string' ||
+    typeof expected !== 'string' ||
+    expected.length === 0
+  ) {
+    return false;
+  }
+  const a = Buffer.from(received);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 /**

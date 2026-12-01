@@ -51,9 +51,12 @@ const MockProvider: OAuthProviderConfig = {
       this._verify = verify;
     }
 
-    authenticate(this: any, req: any) {
+    authenticate(this: any, req: any, options?: { state?: string }) {
       if (!String(req.url).includes('/callback')) {
-        this.redirect('https://mock-idp.example/authorize');
+        // Like a real IdP, hand the `state` back on the way to the callback.
+        const idp = new URL('https://mock-idp.example/authorize');
+        if (options?.state) idp.searchParams.set('state', options.state);
+        this.redirect(idp.toString());
         return;
       }
       this._verify(
@@ -140,6 +143,11 @@ function pkcePair(): { verifier: string; challenge: string } {
   };
 }
 
+/** The `state` this server sent to the IdP, read off the `/authorize` redirect. */
+function idpState(authorizeResponse: request.Response): string {
+  return new URL(authorizeResponse.headers.location).searchParams.get('state')!;
+}
+
 function cookieHeader(response: request.Response): string {
   const raw = response.headers['set-cookie'] as unknown as string[] | undefined;
   return (raw ?? []).map((c) => c.split(';')[0]).join('; ');
@@ -193,7 +201,7 @@ async function runAuthorizeAndCallback(
   const callbackResponse = await request(app.getHttpServer())
     .get('/auth/callback')
     .set('Cookie', cookies)
-    .query({ code: 'idp-code', state: 'ignored' });
+    .query({ code: 'idp-code', state: idpState(authorizeResponse) });
 
   return { authorizeResponse, callbackResponse, cookies };
 }
