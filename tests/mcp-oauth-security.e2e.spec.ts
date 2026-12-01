@@ -15,6 +15,10 @@
  *  - `application_type` stored (not enforced) at Dynamic Client Registration,
  *  - `disableEndpoints.register` for deployments without DCR.
  *
+ * And:
+ *  - redirect URIs with a scheme a browser runs as script (or that reads local
+ *    data) refused at registration and at `/authorize`.
+ *
  * NOT parameterised over protocol eras (unlike most specs here): every assertion
  * is on the OAuth handshake or the HTTP guard, both of which sit in front of the
  * MCP transport and are era-independent. The era bridge for authenticated
@@ -1433,6 +1437,183 @@ describe('E2E: OAuth authorization security', () => {
         redirect_uris: ['https://app.example.com/callback'],
       }).expect(201);
     });
+  });
+
+  describe('Redirect URIs a browser could run as script', () => {
+    let harness: Harness;
+
+    beforeAll(async () => {
+      harness = await bootstrap();
+    });
+
+    afterAll(async () => {
+      await harness.app.close();
+    });
+
+    /** `[redirect URI, the scheme the refusal names]` */
+    const refused: [string, string][] = [
+      ['javascript:alert(document.domain)//', 'javascript:'],
+      ['data:text/html,<script>alert(1)</script>', 'data:'],
+      ['vbscript:msgbox(1)', 'vbscript:'],
+      ['blob:https://app.example.com/0b1c', 'blob:'],
+      ['file:///etc/passwd', 'file:'],
+      ['about:blank', 'about:'],
+      ['JaVaScRiPt:alert(1)', 'javascript:'],
+      [' javascript:alert(1)', 'javascript:'],
+      ['\u0000javascript:alert(1)', 'javascript:'],
+      ['java\tscript:alert(1)', 'javascript:'],
+      ['java\nscript:alert(1)', 'javascript:'],
+      ['java\u0000script:alert(1)', 'javascript:'],
+    ];
+
+    it.each(refused)(
+      'refuses to register %j (invalid_redirect_uri)',
+      async (uri, scheme) => {
+        const storeClient = jest.spyOn(harness.store, 'storeClient');
+        try {
+          const response = await postRegister(harness.app, {
+            redirect_uris: [uri],
+          }).expect(400);
+
+          // RFC 7591 §3.2.2, in the shape of this endpoint's other 400s.
+          const description =
+            `redirect_uris[0] uses the "${scheme}" scheme, which is not ` +
+            'allowed in a redirect URI';
+          expect(response.body).toEqual({
+            statusCode: 400,
+            error: 'invalid_redirect_uri',
+            error_description: description,
+            message: description,
+          });
+          expect(storeClient).not.toHaveBeenCalled();
+        } finally {
+          storeClient.mockRestore();
+        }
+      },
+    );
+
+    it('refuses the whole registration when one of several redirect URIs is refused', async () => {
+      const response = await postRegister(harness.app, {
+        redirect_uris: [REDIRECT_URI, 'javascript:alert(1)'],
+      }).expect(400);
+      expect(response.body.error).toBe('invalid_redirect_uri');
+      expect(response.body.message).toContain('redirect_uris[1]');
+    });
+
+    it.each([
+      ['http loopback', 'http://127.0.0.1:33418/callback'],
+      ['http localhost', 'http://localhost:8080/callback'],
+      ['https', 'https://app.example.com/callback'],
+      ['a private-use scheme', 'cursor://anysphere.cursor-retrieval/oauth/callback'],
+      ['a reverse-domain scheme', 'com.example.app:/callback'],
+    ])('still registers and authorizes %s', async (_label, uri) => {
+      const registered = await postRegister(harness.app, {
+        redirect_uris: [uri],
+      }).expect(201);
+      expect(registered.body.redirect_uris).toEqual([uri]);
+
+      const authorize = await request(harness.app.getHttpServer())
+        .get('/auth/authorize')
+        .query({
+          response_type: 'code',
+          client_id: registered.body.client_id,
+          redirect_uri: uri,
+          code_challenge: pkcePair().challenge,
+          code_challenge_method: 'S256',
+          state: 'st',
+        })
+        .expect(302);
+      expect(authorize.headers.location).toContain('mock-idp.example');
+    });
+
+    it('keeps the any-port match for a registered loopback redirect URI', async () => {
+      const registered = await postRegister(harness.app, {
+        redirect_uris: ['http://127.0.0.1/callback'],
+      }).expect(201);
+
+      await request(harness.app.getHttpServer())
+        .get('/auth/authorize')
+        .query({
+          response_type: 'code',
+          client_id: registered.body.client_id,
+          redirect_uri: 'http://127.0.0.1:41234/callback',
+          code_challenge: pkcePair().challenge,
+          code_challenge_method: 'S256',
+          state: 'st',
+        })
+        .expect(302);
+    });
+
+    /** A client put straight into the store, as one from before this check. */
+    async function storedClient(clientId: string, redirectUri: string) {
+      const now = new Date();
+      await harness.store.storeClient({
+        client_id: clientId,
+        client_name: 'Stored Client',
+        redirect_uris: [redirectUri],
+        grant_types: ['authorization_code'],
+        response_types: ['code'],
+        token_endpoint_auth_method: 'none',
+        created_at: now,
+        updated_at: now,
+      });
+    }
+
+    it.each(refused.map(([uri]) => uri))(
+      '/authorize refuses a stored client whose redirect URI is %j, without redirecting',
+      async (uri) => {
+        const clientId = `stored_${randomBytes(6).toString('hex')}`;
+        await storedClient(clientId, uri);
+
+        // A wrong `response_type` would otherwise be answered with a redirect
+        // to the redirect URI; the URI is refused before that.
+        for (const response_type of ['code', 'token']) {
+          const response = await request(harness.app.getHttpServer())
+            .get('/auth/authorize')
+            .query({
+              response_type,
+              client_id: clientId,
+              redirect_uri: uri,
+              code_challenge: pkcePair().challenge,
+              code_challenge_method: 'S256',
+              state: 'st',
+            })
+            .expect(400);
+
+          expect(response.headers.location).toBeUndefined();
+          expect(response.body.message).toBe('Invalid redirect_uri');
+          expect(cookieHeader(response)).not.toContain('oauth_session=');
+        }
+      },
+    );
+
+    it.each(['not a url', '/relative', '//app.example.com/cb'])(
+      'registers %j as before, but /authorize does not send the browser there',
+      async (uri) => {
+        // Unchanged at registration: such an entry may sit next to working
+        // ones in a registration that works today.
+        const registered = await postRegister(harness.app, {
+          redirect_uris: [REDIRECT_URI, uri],
+        }).expect(201);
+
+        // A redirect to it could never work (the code is sent with
+        // `new URL(redirect_uri)`, which throws), so this used to fail later,
+        // as a 500. Now it is the same 400 as any unusable redirect URI.
+        const response = await request(harness.app.getHttpServer())
+          .get('/auth/authorize')
+          .query({
+            response_type: 'code',
+            client_id: registered.body.client_id,
+            redirect_uri: uri,
+            code_challenge: pkcePair().challenge,
+            code_challenge_method: 'S256',
+            state: 'st',
+          })
+          .expect(400);
+        expect(response.headers.location).toBeUndefined();
+        expect(response.body.message).toBe('Invalid redirect_uri');
+      },
+    );
   });
 
   describe('disableEndpoints.register', () => {

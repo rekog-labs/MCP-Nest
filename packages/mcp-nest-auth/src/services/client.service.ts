@@ -7,7 +7,12 @@ import type {
 import { randomBytes } from 'crypto';
 import type { OAuthModuleOptions } from '../providers/oauth-provider.interface';
 import { ClientIdMetadataService } from './client-id-metadata.service';
-import { matchesRegisteredRedirectUri } from './redirect-uri';
+import {
+  hasRefusedRedirectUriScheme,
+  isUsableRedirectUri,
+  matchesRegisteredRedirectUri,
+  redirectUriScheme,
+} from './redirect-uri';
 
 @Injectable()
 export class ClientService {
@@ -39,6 +44,29 @@ export class ClientService {
         'redirect_uris is required and must be an array',
       );
     }
+
+    // A redirect URI the browser would run as script, or that points at local
+    // data, can never carry an authorization response back, and this server
+    // sends the browser to it (and links to it on the refusal page). The whole
+    // registration is refused, as RFC 7591 §3.2.2 has it: "The value of one or
+    // more redirection URIs is invalid." Other redirect URIs are not judged
+    // here — a native client may use a scheme of its own, a loopback client
+    // plain http.
+    registrationDto.redirect_uris.forEach((uri: unknown, index: number) => {
+      if (typeof uri === 'string' && hasRefusedRedirectUriScheme(uri)) {
+        const description =
+          `redirect_uris[${index}] uses the "${redirectUriScheme(uri)}" ` +
+          'scheme, which is not allowed in a redirect URI';
+        // `statusCode` and `message` as in this endpoint's other 400s, with the
+        // RFC 7591 §3.2.2 error code and description for an OAuth client.
+        throw new BadRequestException({
+          statusCode: 400,
+          error: 'invalid_redirect_uri',
+          error_description: description,
+          message: description,
+        });
+      }
+    });
 
     // Validate token_endpoint_auth_method if provided
     const supportedAuthMethods = [
@@ -161,8 +189,10 @@ export class ClientService {
     redirectUri: string,
   ): Promise<boolean> {
     const client = await this.getClient(clientId);
+    // The same two checks `/authorize` makes.
     return client
-      ? matchesRegisteredRedirectUri(client.redirect_uris, redirectUri)
+      ? matchesRegisteredRedirectUri(client.redirect_uris, redirectUri) &&
+          isUsableRedirectUri(redirectUri)
       : false;
   }
 }

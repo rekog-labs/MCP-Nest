@@ -4,6 +4,7 @@ import type {
   OnAuthenticatedContext,
   OAuthUserModuleOptions,
 } from '../providers/oauth-provider.interface';
+import { isUsableRedirectUri } from './redirect-uri';
 
 /**
  * Claims a hook cannot set: the ones this server sets itself, the registered
@@ -36,26 +37,17 @@ export const RESERVED_CLAIMS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Schemes a browser can run as script, or that read local data, when they are
- * the target of a link. A redirect URI may legitimately have a custom scheme
- * (a native client), so this is a deny list, not "http(s) only".
+ * Whether `url` may be the `href` of a link on a page of this server: an
+ * absolute URL whose scheme is not one of `REFUSED_REDIRECT_URI_SCHEMES`
+ * (`./redirect-uri`). The same rule registration, Client ID
+ * Metadata Documents and `/authorize` apply to redirect URIs, so a client that
+ * got through those never reaches this page with such a URI. It is checked
+ * again here because the page is the one place a client-chosen URI becomes a
+ * link on this origin, and an `IOAuthStore` may hold a client (or a session)
+ * from before that rule existed.
  */
-const UNSAFE_LINK_SCHEMES = new Set([
-  'javascript:',
-  'data:',
-  'vbscript:',
-  'blob:',
-  'file:',
-  'about:',
-]);
-
-/** Whether `url` may be the `href` of a link on a page of this server. */
 export function isSafeLinkTarget(url: string): boolean {
-  try {
-    return !UNSAFE_LINK_SCHEMES.has(new URL(url).protocol.toLowerCase());
-  } catch {
-    return false;
-  }
+  return isUsableRedirectUri(url);
 }
 
 /** What the person and the client are told when the hook gave no reason. */

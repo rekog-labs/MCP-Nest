@@ -10,6 +10,7 @@ import * as https from 'node:https';
 import { isIP, isIPv4, isIPv6 } from 'node:net';
 import type { OAuthModuleOptions } from '../providers/oauth-provider.interface';
 import type { OAuthClient } from '../stores/oauth-store.interface';
+import { hasRefusedRedirectUriScheme, redirectUriScheme } from './redirect-uri';
 
 /**
  * Client authentication methods a Client ID Metadata Document is forbidden from
@@ -532,6 +533,21 @@ export class ClientIdMetadataService {
       throw this.reject(
         clientId,
         'client metadata document must contain a non-empty redirect_uris array of strings',
+      );
+    }
+    // The rule Dynamic Client Registration applies: a scheme a browser would
+    // run as script, or that points at local data, is never a redirect URI.
+    const refused = (doc.redirect_uris as string[]).findIndex((uri) =>
+      hasRefusedRedirectUriScheme(uri),
+    );
+    if (refused !== -1) {
+      const scheme = redirectUriScheme(
+        (doc.redirect_uris as string[])[refused],
+      );
+      throw this.reject(
+        clientId,
+        `client metadata document redirect_uris[${refused}] uses the ` +
+          `"${scheme}" scheme, which is not allowed in a redirect URI`,
       );
     }
 

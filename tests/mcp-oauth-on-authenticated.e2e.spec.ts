@@ -36,6 +36,7 @@ import {
   McpAuthJwtGuard,
   McpAuthModule,
   MemoryStore,
+  renderDefaultAccessDeniedPage,
 } from '@rekog/mcp-nest-auth';
 import type {
   AccessDeniedRenderContext,
@@ -203,11 +204,16 @@ function setCookies(response: request.Response): string[] {
   return (response.headers['set-cookie'] as unknown as string[]) ?? [];
 }
 
-/** `/authorize` then `/callback`, as the browser would go through them. */
+/**
+ * `/authorize` then `/callback`, as the browser would go through them.
+ * `beforeCallback` runs in between, with the id of the session `/authorize`
+ * started.
+ */
 async function signIn(
   harness: Harness,
   state = 'client-state',
   client: OAuthClient = harness.client,
+  beforeCallback?: (sessionId: string) => Promise<void>,
 ) {
   const verifier = randomBytes(32).toString('base64url');
   const authorize = await request(harness.app.getHttpServer())
@@ -224,6 +230,7 @@ async function signIn(
     .expect(302);
 
   const cookies = cookieHeader(authorize);
+  await beforeCallback?.(/oauth_session=([^;]+)/.exec(cookies)![1]);
   const callback = await request(harness.app.getHttpServer())
     .get('/auth/callback')
     .set('Cookie', cookies)
@@ -384,7 +391,32 @@ describe('E2E: OAuth onAuthenticated hook', () => {
     });
 
     it('never links to a redirect URI a browser could run as script', async () => {
-      // Redirect URIs are not limited to http(s); this one is hostile.
+      // Registration and `/authorize` refuse such a redirect URI, so the one
+      // way left to this page with one is a sign-in already under way when
+      // that check arrived (or a custom store that hands one back). The
+      // session is rewritten between `/authorize` and `/callback` to be that.
+      harness.setHook(() => ({ allow: false, reason: 'Not on the list.' }));
+
+      const { callback } = await signIn(
+        harness,
+        'st',
+        harness.client,
+        async (sessionId) => {
+          const session = await harness.store.getOAuthSession(sessionId);
+          await harness.store.storeOAuthSession(sessionId, {
+            ...session!,
+            redirectUri: 'javascript:alert(document.domain)//',
+          });
+        },
+      );
+
+      expect(callback.status).toBe(403);
+      expect(callback.text).toContain('Not on the list.');
+      expect(callback.text.toLowerCase()).not.toContain('javascript:');
+      expect(callback.text).not.toContain('class="continue" href');
+    });
+
+    it('cannot register such a redirect URI in the first place', async () => {
       const hostile = await request(harness.app.getHttpServer())
         .post('/auth/register')
         .send({
@@ -393,15 +425,8 @@ describe('E2E: OAuth onAuthenticated hook', () => {
           grant_types: ['authorization_code'],
           response_types: ['code'],
         })
-        .expect(201);
-      harness.setHook(() => ({ allow: false, reason: 'Not on the list.' }));
-
-      const { callback } = await signIn(harness, 'st', hostile.body);
-
-      expect(callback.status).toBe(403);
-      expect(callback.text).toContain('Not on the list.');
-      expect(callback.text.toLowerCase()).not.toContain('javascript:');
-      expect(callback.text).not.toContain('class="continue" href');
+        .expect(400);
+      expect(hostile.body.error).toBe('invalid_redirect_uri');
     });
 
     it('spends the session, so the callback cannot be retried into another answer', async () => {
@@ -964,6 +989,47 @@ describe('E2E: OAuth onAuthenticated hook', () => {
       const answer = new URL(rendered!.continueUrl);
       expect(answer.searchParams.get('error')).toBe('access_denied');
       expect(answer.searchParams.get('state')).toBe('state-custom');
+    });
+  });
+
+  describe('The built-in refusal page (renderDefaultAccessDeniedPage)', () => {
+    const base: AccessDeniedRenderContext = {
+      reason: 'Not on the list.',
+      user: { id: 'user-1', username: 'testuser', email: 'testuser@example.com' },
+      clientId: 'some_client',
+    };
+
+    it('links back to the client on a usable redirect URI', () => {
+      for (const continueUrl of [
+        `${REDIRECT_URI}?error=access_denied&state=st`,
+        'cursor://anysphere.cursor-retrieval/oauth/callback?error=access_denied',
+      ]) {
+        const html = renderDefaultAccessDeniedPage({ ...base, continueUrl });
+        expect(continueUrlFrom(html).href).toBe(new URL(continueUrl).href);
+      }
+    });
+
+    // The controller leaves `continueUrl` out for these; the page does not
+    // rely on that, since a custom caller could pass one.
+    it.each([
+      'javascript:alert(document.domain)//?error=access_denied',
+      'JaVaScRiPt:alert(1)',
+      ' javascript:alert(1)',
+      'java\tscript:alert(1)',
+      'java\u0000script:alert(1)',
+      'data:text/html,<script>alert(1)</script>',
+      'vbscript:msgbox(1)',
+      'blob:https://app.example.com/0b1c',
+      'file:///etc/passwd',
+      'about:blank',
+      'not a url',
+    ])('has no link for the continueUrl %j', (continueUrl) => {
+      const html = renderDefaultAccessDeniedPage({ ...base, continueUrl });
+
+      expect(html).toContain('Not on the list.');
+      expect(html).not.toContain('class="continue"');
+      expect(html).not.toContain('href=');
+      expect(html.toLowerCase()).not.toContain('script:');
     });
   });
 

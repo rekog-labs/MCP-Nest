@@ -442,6 +442,47 @@ describe('E2E: OAuth Client ID Metadata Documents', () => {
       await authorize(harness.app, clientId).expect(400);
     });
 
+    it.each([
+      ['javascript', 'javascript:alert(document.domain)//', 'javascript:'],
+      ['data', 'data:text/html,<script>alert(1)</script>', 'data:'],
+      ['file', 'file:///etc/passwd', 'file:'],
+      ['upper-case', 'JaVaScRiPt:alert(1)', 'javascript:'],
+      ['tab-split', 'java\tscript:alert(1)', 'javascript:'],
+    ])(
+      'rejects a document with a %s redirect URI, even next to a good one',
+      async (label, hostile, scheme) => {
+        const clientId = docs.serveDocument(
+          `/refused-scheme-${label}/client.json`,
+          validDocument({ redirect_uris: [CLIENT_REDIRECT, hostile] }),
+        );
+
+        // Refused as a document, whichever of its redirect URIs is asked for.
+        for (const redirect_uri of [CLIENT_REDIRECT, hostile]) {
+          const response = await authorize(harness.app, clientId, {
+            redirect_uri,
+          }).expect(400);
+          expect(response.headers.location).toBeUndefined();
+          expect(response.body.message).toBe(
+            `Invalid client_id: client metadata document redirect_uris[1] ` +
+              `uses the "${scheme}" scheme, which is not allowed in a redirect URI`,
+          );
+        }
+      },
+    );
+
+    it('accepts a document whose redirect URI uses a private-use scheme', async () => {
+      const clientId = docs.serveDocument(
+        '/private-use-scheme/client.json',
+        validDocument({
+          redirect_uris: ['cursor://anysphere.cursor-retrieval/oauth/callback'],
+        }),
+      );
+
+      await authorize(harness.app, clientId, {
+        redirect_uri: 'cursor://anysphere.cursor-retrieval/oauth/callback',
+      }).expect(302);
+    });
+
     it('rejects a redirect_uri that is not in the document', async () => {
       const clientId = docs.serveDocument(
         '/other-redirect/client.json',
