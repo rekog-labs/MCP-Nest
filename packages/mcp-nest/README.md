@@ -17,22 +17,23 @@ With `@rekog/mcp-nest` you define tools, resources, and prompts in a way that's 
 
 ## Features
 
-- 🧩 **[NestJS Microservice Strategy](docs/migration-to-strategy.md)**: MCP runs as a `CustomTransportStrategy`, so tools/resources/prompts are real `@MessagePattern` handlers — **guards, pipes, interceptors, and exception filters apply to them natively**
-- 🚀 **[Multi-Transport Support](docs/server-examples.md#multiple-transport-types)**: Streamable HTTP and STDIO — selected via the `transports` array
-- 🔧 **[Tools](docs/tools.md)**: Expose NestJS methods as MCP tools with automatic discovery and Zod validation
-  - 🛠️ **[Elicitation](docs/tools.md#interactive-tool-calls)**: Interactive tool calls with user input elicitation
-  - 🔁 **[Multi Round-Trip Requests](docs/mrtr.md)**: Elicitation, sampling and roots on protocol revision `2026-07-28` — one handler serves both eras
-  - 🌐 **[HTTP Request Access](docs/tools.md#understanding-tool-method-parameters)**: Full access to request context within MCP handlers
-  - 🔐 **[Per-Tool Authorization](docs/per-tool-authorization.md)**: Implement fine-grained authorization for tools
-- 📁 **[Resources](docs/resources.md)**: Serve content and data through MCP resource system
-- 📚 **[Resource Templates](docs/resource-templates.md)**: Dynamic resources with parameterized URIs
-- 💬 **[Prompts](docs/prompts.md)**: Define reusable prompt templates for AI interactions
-- 🎓 **[Skills](docs/skills.md)**: Ship Agent Skills with your server (the MCP Skills extension, SEP-2640) — point at a folder or define one in code
-- 🔐 **[Guard-based Authentication](docs/server-examples.md#server-with-authentication)**: Guard-based security with OAuth support
-- 🏠 **[Built-in Authorization Server](docs/built-in-authorization-server.md)** — Using the built-in Authorization Server for easy setups. **(Beta)**
-- 🌐 **[External Authorization Server](docs/external-authorization-server/README.md)** — Securing your MCP server with an external authorization server (Keycloak, Auth0, etc).
-- 💉 **[Dependency Injection](docs/dependency-injection.md)**: Leverage NestJS DI system throughout MCP components
-- 🔍 **[Server mutation and instrumentation](docs/server-mutation.md)** — Mutate the underlying mcp server for custom logic or instrumentation purposes.
+- 🧩 **[NestJS Microservice Strategy](https://github.com/rekog-labs/MCP-Nest/blob/main/docs/migration-to-v2.md)**: MCP runs as a `CustomTransportStrategy`, so tools/resources/prompts are real `@MessagePattern` handlers — **guards, pipes, interceptors, and exception filters apply to them natively**
+- 🚀 **[Multi-Transport Support](https://github.com/rekog-labs/MCP-Nest/blob/main/docs/server-examples.md#multiple-transport-types)**: Streamable HTTP and STDIO — selected via the `transports` array
+- 🕰️ **[Dual-Era Protocol Support](https://github.com/rekog-labs/MCP-Nest/blob/main/docs/protocol-revisions.md)**: One endpoint serves both the 2025-era protocol (`initialize` + sessions) and the stateless `2026-07-28` revision, concurrently — with **no change to your tool code**
+- 🔧 **[Tools](https://github.com/rekog-labs/MCP-Nest/blob/main/docs/tools.md)**: Expose NestJS methods as MCP tools with automatic discovery and Zod validation
+  - 🛠️ **[Elicitation](https://github.com/rekog-labs/MCP-Nest/blob/main/docs/tools.md#interactive-tool-with-elicitation)**: Interactive tool calls with user input elicitation
+  - 🔁 **[Multi Round-Trip Requests](https://github.com/rekog-labs/MCP-Nest/blob/main/docs/mrtr.md)**: Elicitation, sampling and roots on protocol revision `2026-07-28` — one handler serves both eras
+  - 🌐 **[HTTP Request Access](https://github.com/rekog-labs/MCP-Nest/blob/main/docs/tools.md#understanding-tool-method-parameters)**: Full access to request context within MCP handlers
+  - 🔐 **[Per-Tool Authorization](https://github.com/rekog-labs/MCP-Nest/blob/main/docs/per-tool-authorization.md)**: Implement fine-grained authorization for tools
+- 📁 **[Resources](https://github.com/rekog-labs/MCP-Nest/blob/main/docs/resources.md)**: Serve content and data through MCP resource system
+- 📚 **[Resource Templates](https://github.com/rekog-labs/MCP-Nest/blob/main/docs/resource-templates.md)**: Dynamic resources with parameterized URIs
+- 💬 **[Prompts](https://github.com/rekog-labs/MCP-Nest/blob/main/docs/prompts.md)**: Define reusable prompt templates for AI interactions
+- 🎓 **[Skills](https://github.com/rekog-labs/MCP-Nest/blob/main/docs/skills.md)**: Ship Agent Skills with your server (the MCP Skills extension, SEP-2640) — point at a folder or define one in code
+- 🔐 **[Guard-based Authentication](https://github.com/rekog-labs/MCP-Nest/blob/main/docs/server-examples.md#server-with-authentication)**: Guard-based security with OAuth support
+- 🏠 **[Built-in Authorization Server](https://github.com/rekog-labs/MCP-Nest/blob/main/docs/built-in-authorization-server.md)** — Using the built-in Authorization Server for easy setups. **(Beta)**
+- 🌐 **[External Authorization Server](https://github.com/rekog-labs/MCP-Nest/blob/main/docs/external-authorization-server.md)** — Securing your MCP server with an external authorization server (Keycloak, Auth0, etc).
+- 💉 **[Dependency Injection](https://github.com/rekog-labs/MCP-Nest/blob/main/docs/dependency-injection.md)**: Leverage NestJS DI system throughout MCP components
+- 🔍 **[Server mutation and instrumentation](https://github.com/rekog-labs/MCP-Nest/blob/main/docs/server-mutation.md)** — Mutate the underlying mcp server for custom logic or instrumentation purposes.
 
 **Are you interested to build ChatGPT widgets (with the OpenAI SDK) or MCP apps?**
 Find out how to do that with `@rekog/MCP-Nest` in this repository [MCP-Nest-Samples](https://github.com/rinormaloku/MCP-Nest-Samples)
@@ -44,7 +45,11 @@ Find out how to do that with `@rekog/MCP-Nest` in this repository [MCP-Nest-Samp
 ## Installation
 
 ```bash
-npm install @rekog/mcp-nest @modelcontextprotocol/sdk zod@^4
+npm install @rekog/mcp-nest \
+  @modelcontextprotocol/server \
+  @modelcontextprotocol/core \
+  @modelcontextprotocol/node \
+  zod@^4
 ```
 
 ### Optional dependencies
@@ -137,6 +142,15 @@ void bootstrap();
 > **Order matters:** call `startAllMicroservices()` before `listen()` so the MCP
 > HTTP routes are mounted before the server starts accepting connections.
 
+That `/mcp` endpoint is **dual-era**: it answers both the 2025-era protocol
+(`initialize` handshake + sessions) and the stateless `2026-07-28` revision,
+concurrently, from the same `@Tool` methods. `ctx.reportProgress(...)` above
+reaches a `2026-07-28` client as-is — every modern request can stream progress
+back even though it is sessionless. A 2025-era client needs a session-aware
+transport for it (`new StreamableHttpTransport({ statefulMode: true })` or
+`StdioTransport`); on the legacy stateless default it is a no-op. See
+[Protocol Revisions](https://github.com/rekog-labs/MCP-Nest/blob/main/docs/protocol-revisions.md).
+
 For an STDIO-only server, skip the HTTP adapter and use
 `NestFactory.createMicroservice(AppModule, { strategy: mcp })` with
 `transports: [new StdioTransport()]` and disable logging (stdout is reserved for
@@ -144,22 +158,23 @@ the protocol).
 
 ## Documentation
 
-- **[Migration to the Strategy API](docs/migration-to-strategy.md)** - Moving from `McpModule.forRoot(options)` to `McpStrategy` + `@McpController`
-- **[Tools Guide](docs/tools.md)** - Define and expose NestJS methods as MCP tools
-- **[Discovery and Registration of Tools](docs/tool-discovery-and-registration.md)** - Automatic discovery and manual registration of tools
-- **[Dynamic Capabilities Guide](docs/dynamic-capabilities.md)** - Register tools, resources, and prompts programmatically at runtime
-- **[Resources Guide](docs/resources.md)** - Serve static and dynamic content
-- **[Resource Templates Guide](docs/resource-templates.md)** - Create parameterized resources
-- **[Prompts Guide](docs/prompts.md)** - Build reusable prompt templates
-- **[Skills](docs/skills.md)** - Serve Agent Skills over MCP from a folder or from code
-- **[Built-in Authorization Server](docs/built-in-authorization-server.md)** - Secure your MCP server with built-in OAuth
-- **[External Authorization Server](docs/external-authorization-server/README.md)** - Securing your MCP server with an external authorization server (Keycloak, Auth0, etc)
-- **[Server examples](docs/server-examples.md)** - MCP servers examples (Streamable HTTP, HTTP, and STDIO) and with Fastify support
+- **[Migration to the Strategy API](https://github.com/rekog-labs/MCP-Nest/blob/main/docs/migration-to-v2.md)** - Moving from `McpModule.forRoot(options)` to `McpStrategy` + `@McpController`
+- **[Protocol Revisions & Dual-Era Serving](https://github.com/rekog-labs/MCP-Nest/blob/main/docs/protocol-revisions.md)** - Serving the 2025-era protocol and `2026-07-28` from one endpoint
+- **[Tools Guide](https://github.com/rekog-labs/MCP-Nest/blob/main/docs/tools.md)** - Define and expose NestJS methods as MCP tools
+- **[Discovery and Registration of Tools](https://github.com/rekog-labs/MCP-Nest/blob/main/docs/tool-discovery-and-registration.md)** - Automatic discovery and manual registration of tools
+- **[Dynamic Capabilities Guide](https://github.com/rekog-labs/MCP-Nest/blob/main/docs/dynamic-capabilities.md)** - Register tools, resources, and prompts programmatically at runtime
+- **[Resources Guide](https://github.com/rekog-labs/MCP-Nest/blob/main/docs/resources.md)** - Serve static and dynamic content
+- **[Resource Templates Guide](https://github.com/rekog-labs/MCP-Nest/blob/main/docs/resource-templates.md)** - Create parameterized resources
+- **[Prompts Guide](https://github.com/rekog-labs/MCP-Nest/blob/main/docs/prompts.md)** - Build reusable prompt templates
+- **[Skills](https://github.com/rekog-labs/MCP-Nest/blob/main/docs/skills.md)** - Serve Agent Skills over MCP from a folder or from code
+- **[Built-in Authorization Server](https://github.com/rekog-labs/MCP-Nest/blob/main/docs/built-in-authorization-server.md)** - Secure your MCP server with built-in OAuth
+- **[External Authorization Server](https://github.com/rekog-labs/MCP-Nest/blob/main/docs/external-authorization-server.md)** - Securing your MCP server with an external authorization server (Keycloak, Auth0, etc)
+- **[Server examples](https://github.com/rekog-labs/MCP-Nest/blob/main/docs/server-examples.md)** - MCP servers examples (Streamable HTTP, HTTP, and STDIO) and with Fastify support
 
-## Playground
+## Examples
 
-The `playground` directory contains working examples for all features.
-Refer to [`playground/README.md`](playground/README.md) for details.
+The `examples` directory contains working examples for all features.
+Refer to [`examples/README.md`](https://github.com/rekog-labs/MCP-Nest/blob/main/examples/README.md) for details.
 
 <!-- Badges -->
 [ci-url]: https://github.com/rekog-labs/MCP-Nest/actions/workflows/pipeline.yml
