@@ -4,10 +4,14 @@ An OAuth 2.1 / [MCP Authorization specification](https://modelcontextprotocol.io
 
 ## Installation
 
-This package has `@rekog/mcp-nest` as a peer dependency, so install both together:
+This package has `@rekog/mcp-nest` as a peer dependency, so install both together (along with the MCP SDK v2 packages that `@rekog/mcp-nest` needs):
 
 ```bash
-npm install @rekog/mcp-nest @rekog/mcp-nest-auth
+npm install @rekog/mcp-nest @rekog/mcp-nest-auth \
+  @modelcontextprotocol/server \
+  @modelcontextprotocol/core \
+  @modelcontextprotocol/node \
+  zod@^4
 ```
 
 If you want to persist OAuth data with the TypeORM store, also install:
@@ -33,4 +37,4 @@ McpAuthModule.forRoot({
 
 ## Documentation
 
-See the full guide at [`docs/built-in-authorization-server.md`](../../docs/built-in-authorization-server.md).
+See the full guide at [`docs/built-in-authorization-server.md`](https://github.com/rekog-labs/MCP-Nest/blob/main/docs/built-in-authorization-server.md).
