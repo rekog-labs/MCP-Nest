@@ -29,6 +29,7 @@ The `McpAuthModule` provides a complete OAuth 2.1 compliant Identity Provider (I
 - **🔑 Dynamic Client Registration**: RFC 7591 compliant client registration ([deprecated upstream](#dynamic-client-registration-deprecated-upstream-still-supported-here), still fully supported here)
 - **🪪 Client ID Metadata Documents**: opt-in, SSRF-guarded [CIMD](#client-id-metadata-documents-cimd) support — the mechanism `2026-07-28` prefers over DCR
 - **✋ Consent screen**: opt-in [interactive consent](#consent-screen), with the redirect-URI hostname displayed as the spec requires
+- **🚪 Sign-in policy**: an [`onAuthenticated` hook](#deciding-who-may-sign-in) decides who may sign in, and maps the IdP account to your own user id and roles
 - **📊 Authorization Server Discovery**: RFC 8414 and RFC 9728 compliant metadata endpoints
 - **🛡️ Security**: mandatory [PKCE](#pkce-required-s256-only) with S256, Resource Indicators (RFC 8707), and comprehensive token validation
 - **⚡ NestJS Integration**: Seamless integration with NestJS dependency injection and guards
@@ -205,6 +206,8 @@ Pass a field name to project a single property, e.g. `@McpUser('email') email?: 
 | `scopeValidation` | `'strict' \| 'passthrough'` | `'strict'` | See [Scope narrowing](#scope-narrowing) |
 | `requirePkce` | `boolean` | `true` | Require `code_challenge` with `code_challenge_method=S256`. See [PKCE](#pkce-required-s256-only) |
 | `consent` | `{ enabled?: boolean; render?: (ctx) => string \| Promise<string>; rememberForMs?: number }` | `{ enabled: false, rememberForMs: 30 days }` | Interactive consent screen. `enabled` defaults to **`true`** whenever `clientIdMetadataDocuments.enabled` is set. See [Consent screen](#consent-screen) |
+| `onAuthenticated` | `(ctx) => { allow: true; subject?: string; claims?: object } \| { allow: false; reason?: string }` (sync or async) | none | Decide whether a person the IdP authenticated may sign in, and set the `sub` and extra claims of the tokens. See [Deciding who may sign in](#deciding-who-may-sign-in) |
+| `accessDenied` | `{ render?: (ctx) => string \| Promise<string> }` | built-in page | The page a person sees when `onAuthenticated` refuses the sign-in |
 | `clientIdMetadataDocuments` | `{ enabled?: boolean; allowInsecureClientIdScheme?: boolean; cacheTtlMs?: number; maxCacheEntries?: number; timeoutMs?: number; maxDocumentBytes?: number }` | `{ enabled: false, allowInsecureClientIdScheme: false, cacheTtlMs: 300000, maxCacheEntries: 256, timeoutMs: 5000, maxDocumentBytes: 5120 }` | Accept URL-shaped `client_id`s by fetching the client's own metadata document. See [CIMD](#client-id-metadata-documents-cimd) |
 | `cookieSecure` | `boolean` | `nodeEnv === 'production'` | Use secure cookies |
 | `cookieMaxAge` | `number` | `24 * 60 * 60 * 1000` | Cookie expiration (24 hours) |
@@ -510,6 +513,102 @@ Two things are on you in a custom renderer:
 2. **Keep the hidden `consent_token` field**, or nothing can ever be approved,
    and keep displaying `redirectUriHost` (and the loopback warning) or the
    deployment drops out of conformance.
+
+### Deciding who may sign in
+
+By default every account that the IdP accepts gets an authorization code. The
+`onAuthenticated` hook is where your app says who may sign in *here*: only the
+accounts of one domain, only a verified email, only the people in your own user
+table. It can also map the IdP account to your own user.
+
+```typescript
+McpAuthModule.forRoot({
+  provider: GoogleOAuthProvider,
+  // …
+  onAuthenticated: async ({ profile }) => {
+    if (profile.raw?._json?.email_verified !== true) {
+      return { allow: false, reason: 'Your Google account has no verified email.' };
+    }
+    const user = await users.findActiveByEmail(profile.email);
+    if (!user) {
+      return {
+        allow: false,
+        reason: `${profile.email} has no account here. Ask an administrator.`,
+      };
+    }
+    return { allow: true, subject: user.id, claims: { roles: user.roles } };
+  },
+});
+```
+
+The hook is a plain function, given in `forRoot()`. It gets:
+
+| Field | Value |
+| --- | --- |
+| `stage` | `'sign_in'` or `'token'` (see below) |
+| `grant` | `'authorization_code'` or `'refresh_token'` |
+| `profile` | The person, as `profileMapper` returned it (with `raw`) |
+| `provider` | The name of the IdP provider |
+| `clientId` | The OAuth client (the MCP client) |
+| `scope` | The granted scope, after [narrowing](#scope-narrowing). May be empty |
+| `resource` | The MCP resource of the grant |
+
+**When it runs.** The server asks each time it is about to act for the person:
+
+1. **In the IdP callback** (`stage: 'sign_in'`), after the IdP round trip and the
+   `state` check. This is before the user profile is stored, before the
+   [consent screen](#consent-screen) and before the authorization code.
+2. **At the token endpoint** (`stage: 'token'`), before tokens are minted: for
+   the authorization code, and again for every refresh. At this stage `profile`
+   is the one the store kept at sign-in.
+
+So the hook runs twice for a sign-in and once for every refresh. Nothing it
+returns is stored. Keep it fast, give the same answer at both stages (the
+simplest hook does not look at `stage`), and do not give it one-time side
+effects.
+
+**A denial** (`{ allow: false, reason }`):
+
+- In the callback, the person sees a page with the reason (status `403`). No
+  profile is stored, there is no consent screen and no code. The link on the
+  page takes the browser to the client's `redirect_uri` with
+  `error=access_denied`, `error_description=<reason>`, `state` and `iss`
+  (RFC 6749 §4.1.2.1). The page is there because a client is free not to show
+  `error_description`. Replace it with `accessDenied.render`; it gets `reason`,
+  `user`, `client`, `clientId` and `continueUrl`. Escape what you interpolate,
+  and link to `continueUrl`, or the client waits for an answer that never comes.
+- At the token endpoint, the answer is `400` with
+  `{ "error": "invalid_grant", "error_description": "<reason>" }`. A refused
+  authorization code is spent.
+- The `reason` is shown to the person and sent to the client. Without one, a
+  generic sentence is used.
+
+**An approval** (`{ allow: true, subject?, claims? }`):
+
+- `subject` becomes the `sub` of the access token and the refresh token, in
+  place of the IdP username.
+- `claims` are added to the access token, next to `user_data`.
+  `McpAuthJwtGuard` puts them on `req.user`, so `claims: { roles: [...] }` is
+  what `@ToolRoles()` reads. A claim that the server sets itself (`sub`, `iss`,
+  `aud`, `exp`, `iat`, `nbf`, `jti`, `azp`, `client_id`, `scope`, `resource`,
+  `type`, `user_data`, `user_profile_id`) cannot be set this way.
+- Both are taken from the `'token'` stage. At a refresh, what the hook returns
+  replaces what the earlier token had.
+
+**It fails closed.** A hook that throws, rejects, or returns something else than
+the shapes above is a denial. The cause goes to the log (`onAuthenticated
+failed …`); the person and the client get a generic description.
+
+**Refresh tokens are not revoked.** They are stateless JWTs, so a refused
+refresh leaves the token itself valid until it expires. The hook is what keeps
+refusing it: a person you removed or deactivated gets `invalid_grant` on every
+try, and gets tokens again only if the hook allows them again. Access tokens
+that were already issued stay valid until they expire
+(`jwtAccessTokenExpiresIn`); use a short lifetime if a removal must take effect
+fast. With the hook set, a refresh whose stored user profile cannot be loaded is
+refused too.
+
+**Without the hook, nothing changes.**
 
 ### Client ID Metadata Documents (CIMD)
 

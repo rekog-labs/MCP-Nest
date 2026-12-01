@@ -6,6 +6,7 @@ export * from './services/scope-policy.service';
 export * from './services/client.service';
 export * from './services/client-id-metadata.service';
 export * from './services/consent.service';
+export { renderDefaultAccessDeniedPage } from './services/on-authenticated';
 export * from './providers/google.provider';
 export * from './providers/github.provider';
 export * from './providers/azure-ad.provider';

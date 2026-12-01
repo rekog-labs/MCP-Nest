@@ -87,7 +87,17 @@ export class JwtTokenService {
     clientId: string,
     scope = '',
     resource?: string,
-    extras?: { user_profile_id?: string; user_data?: any },
+    extras?: {
+      user_profile_id?: string;
+      user_data?: any;
+      /**
+       * Extra claims for the access token only (the `claims` of
+       * `onAuthenticated`). Spread first, so a claim this method sets itself
+       * always wins. Not copied to the refresh token: the hook answers again
+       * at every refresh.
+       */
+      claims?: Record<string, unknown>;
+    },
   ): TokenPair {
     if (!resource) {
       throw new Error('Resource is required for token generation');
@@ -96,6 +106,7 @@ export class JwtTokenService {
     const jti = randomBytes(16).toString('hex'); // JWT ID for tracking
 
     const accessTokenPayload: any = {
+      ...(extras?.claims ?? {}),
       sub: userId,
       azp: clientId, // Use azp instead of client_id
       iss: this.issuer,

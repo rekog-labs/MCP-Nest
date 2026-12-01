@@ -31,6 +31,10 @@ import type {
 import { ClientIdMetadataService } from './services/client-id-metadata.service';
 import { ClientService } from './services/client.service';
 import { ConsentService } from './services/consent.service';
+import {
+  decideSignIn,
+  renderDefaultAccessDeniedPage,
+} from './services/on-authenticated';
 import { JwtTokenService, TokenPair } from './services/jwt-token.service';
 import { OAuthStrategyService } from './services/oauth-strategy.service';
 import { ScopePolicyService } from './services/scope-policy.service';
@@ -580,6 +584,18 @@ export function createMcpOAuthController(
       description: string,
       state?: string,
     ) {
+      res.redirect(
+        this.authorizationErrorUrl(redirectUri, error, description, state),
+      );
+    }
+
+    /** The URL {@link redirectAuthorizationError} sends the browser to. */
+    authorizationErrorUrl(
+      redirectUri: string,
+      error: string,
+      description: string,
+      state?: string,
+    ): string {
       const url = new URL(redirectUri);
       url.searchParams.set('error', error);
       url.searchParams.set('error_description', description);
@@ -587,7 +603,7 @@ export function createMcpOAuthController(
         url.searchParams.set('state', state);
       }
       url.searchParams.set('iss', this.options.jwtIssuer);
-      res.redirect(url.toString());
+      return url.toString();
     }
 
     @Get(endpoints.callback)
@@ -664,6 +680,28 @@ export function createMcpOAuthController(
         throw new BadRequestException('Invalid or expired OAuth session');
       }
 
+      // The app's own say on who may sign in. It sits *here* — after the IdP
+      // round-trip and the state check, before anything is kept or shown — so
+      // that a refused person leaves no profile row, never reaches the consent
+      // screen, gets no browser-session cookie and no authorization code.
+      const decision = await decideSignIn(
+        this.options.onAuthenticated,
+        {
+          stage: 'sign_in',
+          grant: 'authorization_code',
+          profile: user.profile,
+          provider: user.provider,
+          clientId: session.clientId!,
+          scope: session.scope ?? '',
+          ...(session.resource ? { resource: session.resource } : {}),
+        },
+        this.logger,
+      );
+      if (!decision.allow) {
+        await this.refuseSignIn(session, user.profile, decision.reason, res);
+        return;
+      }
+
       // Generate JWT for UI access
       const jwt = this.jwtTokenService.generateUserToken(
         user.profile.username,
@@ -715,6 +753,122 @@ export function createMcpOAuthController(
         user_profile_id,
         res,
       );
+    }
+
+    /**
+     * `onAuthenticated` refused the person. The sign-in ends here: the session
+     * is spent, so the same callback cannot be retried into a different answer.
+     *
+     * The client gets `access_denied` on its redirect URI (RFC 6749 §4.1.2.1),
+     * but through a page rather than a bare redirect: a client is free not to
+     * show `error_description`, and many show a generic failure or simply start
+     * the sign-in again, so this page is the one place the person is sure to
+     * read *why*. Its link carries the error back to the client.
+     */
+    async refuseSignIn(
+      session: OAuthSession,
+      profile: OAuthUserProfile,
+      reason: string,
+      res: Response,
+    ) {
+      await this.store.removeOAuthSession(session.sessionId);
+      res.clearCookie('oauth_session');
+
+      this.logger.log(
+        `Sign-in refused by onAuthenticated: client ${session.clientId}, ` +
+          `redirect ${session.redirectUri}`,
+      );
+
+      // Only for the client's name on the page; a client that cannot be loaded
+      // must not turn a refusal into a 400.
+      let client: OAuthClient | undefined = session.clientMetadata;
+      if (!client) {
+        try {
+          client =
+            (await this.clientService.getClient(session.clientId!)) ?? undefined;
+        } catch {
+          client = undefined;
+        }
+      }
+
+      const context = {
+        reason,
+        user: profile,
+        ...(client ? { client } : {}),
+        clientId: session.clientId!,
+        continueUrl: this.authorizationErrorUrl(
+          session.redirectUri!,
+          'access_denied',
+          reason,
+          session.oauthState,
+        ),
+      };
+      const custom = this.options.accessDenied?.render;
+      const html = custom
+        ? await custom(context)
+        : renderDefaultAccessDeniedPage(context);
+
+      res
+        .status(403)
+        .type('html')
+        // The page names the person and the reason; nothing may keep a copy.
+        .set('cache-control', 'no-store')
+        .send(html);
+    }
+
+    /**
+     * Ask `onAuthenticated` at the token endpoint, right before tokens are
+     * minted. Returns what the hook wants in the tokens, or throws the OAuth
+     * `invalid_grant` answer (RFC 6749 §5.2) when the person is refused.
+     *
+     * Nothing the hook said at sign-in is stored, so this call is where the
+     * `sub` and the extra claims come from — for the code and for every
+     * refresh. It needs the stored profile: with a hook configured, a grant
+     * whose profile cannot be loaded is refused rather than minted unchecked.
+     */
+    async authorizeTokenGrant(
+      grant: 'authorization_code' | 'refresh_token',
+      profile:
+        | (OAuthUserProfile & { profile_id?: string; provider?: string })
+        | undefined,
+      clientId: string,
+      scope: string | undefined,
+      resource: string | undefined,
+    ): Promise<{ subject?: string; claims?: Record<string, unknown> }> {
+      if (!this.options.onAuthenticated) return {};
+
+      if (!profile) {
+        this.logger.error(
+          `onAuthenticated is configured, but the user profile of this ${grant} ` +
+            'grant could not be loaded; the grant is refused.',
+        );
+        throw new BadRequestException({
+          error: 'invalid_grant',
+          error_description: 'The user of this grant is no longer known.',
+        });
+      }
+
+      const { profile_id: _profileId, provider, ...userProfile } = profile;
+      const decision = await decideSignIn(
+        this.options.onAuthenticated,
+        {
+          stage: 'token',
+          grant,
+          profile: userProfile,
+          provider: provider ?? this.options.provider.name,
+          clientId,
+          scope: scope ?? '',
+          ...(resource ? { resource } : {}),
+        },
+        this.logger,
+      );
+      if (!decision.allow) {
+        throw new BadRequestException({
+          error: 'invalid_grant',
+          error_description: decision.reason,
+        });
+      }
+      return decision;
     }
 
     /**
@@ -1206,7 +1360,9 @@ export function createMcpOAuthController(
         );
       }
 
-      let userData: Record<string, unknown> | undefined = undefined;
+      let userData:
+        | (OAuthUserProfile & { profile_id: string; provider: string })
+        | undefined = undefined;
       if (authCode.user_profile_id) {
         try {
           const profile = await this.store.getUserProfileById(
@@ -1221,14 +1377,32 @@ export function createMcpOAuthController(
         }
       }
 
+      // The code proved who the client is and that the person signed in; this
+      // asks whether they may still have tokens, and as whom. A refusal spends
+      // the code: it must not be redeemable on a second try.
+      let grant: { subject?: string; claims?: Record<string, unknown> };
+      try {
+        grant = await this.authorizeTokenGrant(
+          'authorization_code',
+          userData,
+          clientCredentials.client_id,
+          authCode.scope,
+          authCode.resource,
+        );
+      } catch (error) {
+        await this.store.removeAuthCode(code);
+        throw error;
+      }
+
       const tokens = this.jwtTokenService.generateTokenPair(
-        authCode.user_id,
+        grant.subject ?? authCode.user_id,
         clientCredentials.client_id,
         authCode.scope,
         authCode.resource,
         {
           user_profile_id: authCode.user_profile_id,
           user_data: userData,
+          ...(grant.claims ? { claims: grant.claims } : {}),
         },
       );
       await this.store.removeAuthCode(code);
@@ -1280,31 +1454,46 @@ export function createMcpOAuthController(
         );
       }
 
+      let userData:
+        | (OAuthUserProfile & { profile_id: string; provider: string })
+        | undefined = undefined;
+      if (payload.user_profile_id) {
+        try {
+          const profile = await this.store.getUserProfileById(
+            payload.user_profile_id,
+          );
+          if (profile) userData = { ...profile };
+        } catch (e) {
+          this.logger.warn(
+            'Failed to load user profile for refreshed token payload',
+            e,
+          );
+        }
+      }
+
+      // Asked again at every refresh, outside the fallback below so that a
+      // refusal is never swallowed: a person the app has since removed or
+      // deactivated stops getting new tokens. Refresh tokens are stateless, so
+      // nothing is revoked — the hook is what keeps saying no.
+      const grant = await this.authorizeTokenGrant(
+        'refresh_token',
+        userData,
+        clientId,
+        payload.scope,
+        payload.resource,
+      );
+
       let newTokens: TokenPair | null = null;
       try {
-        let userData: Record<string, unknown> | undefined = undefined;
-        if (payload.user_profile_id) {
-          try {
-            const profile = await this.store.getUserProfileById(
-              payload.user_profile_id,
-            );
-            if (profile) userData = { ...profile };
-          } catch (e) {
-            this.logger.warn(
-              'Failed to load user profile for refreshed token payload',
-              e,
-            );
-          }
-        }
-
         newTokens = this.jwtTokenService.generateTokenPair(
-          payload.sub,
+          grant.subject ?? payload.sub,
           clientId,
           payload.scope,
           payload.resource,
           {
             user_profile_id: payload.user_profile_id,
             user_data: userData,
+            ...(grant.claims ? { claims: grant.claims } : {}),
           },
         );
       } catch (e) {
