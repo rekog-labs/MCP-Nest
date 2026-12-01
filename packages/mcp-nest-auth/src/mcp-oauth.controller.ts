@@ -39,7 +39,10 @@ import {
 import { JwtTokenService, TokenPair } from './services/jwt-token.service';
 import { OAuthStrategyService } from './services/oauth-strategy.service';
 import { ScopePolicyService } from './services/scope-policy.service';
-import { matchesRegisteredRedirectUri } from './services/redirect-uri';
+import {
+  isUsableRedirectUri,
+  matchesRegisteredRedirectUri,
+} from './services/redirect-uri';
 import type { IOAuthStore, OAuthClient } from './stores/oauth-store.interface';
 
 interface OAuthCallbackRequest extends ExpressRequest {
@@ -451,6 +454,16 @@ export function createMcpOAuthController(
       if (!matchesRegisteredRedirectUri(client.redirect_uris, redirect_uri)) {
         throw new BadRequestException('Invalid redirect_uri');
       }
+      // Registration and Client ID Metadata Documents refuse a `javascript:`
+      // (or `data:`, `file:`, ...) redirect URI, but a client stored before
+      // they did — or handed back by a custom `IOAuthStore` — can still have
+      // one. The browser is never sent there, nor anywhere that is not an
+      // absolute URL: the code and every error are sent with
+      // `new URL(redirect_uri)`, so such a URI could only ever end in a 500,
+      // after the person had signed in.
+      if (!isUsableRedirectUri(redirect_uri)) {
+        throw new BadRequestException('Invalid redirect_uri');
+      }
 
       // From here the redirect URI is known-good, so authorization failures go
       // back to the client on it with `error=`/`state=`/`iss=`.
@@ -798,8 +811,9 @@ export function createMcpOAuthController(
       // Redirect URIs are not limited to http(s) — a native client may use a
       // scheme of its own — but this is the one place a client-chosen URI
       // becomes a link on this origin, so the script-capable schemes are kept
-      // out of it. The person still reads the reason; that client gets no
-      // answer.
+      // out of it. `/authorize` already refuses them; this covers a session
+      // started before it did. The person still reads the reason; that client
+      // gets no answer.
       const continueUrl = this.authorizationErrorUrl(
         session.redirectUri!,
         'access_denied',

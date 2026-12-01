@@ -1,4 +1,79 @@
 /**
+ * Schemes a redirect URI may never have: a browser runs them as script
+ * (`javascript:`, `vbscript:`, a `data:` document) or they point at local data
+ * (`file:`, `blob:`, `about:`). None of them can carry an authorization
+ * response back to a client.
+ *
+ * A deny list, not "http(s) only": a native client legitimately uses a scheme
+ * of its own (`cursor://…`, `vscode://…`, `com.example.app:/callback`), and a
+ * loopback client uses `http://127.0.0.1:<port>/…` or `http://localhost:<port>/…`.
+ *
+ * Written as `URL.protocol` writes them: lowercase, with the colon.
+ */
+export const REFUSED_REDIRECT_URI_SCHEMES: ReadonlySet<string> = new Set([
+  'javascript:',
+  'data:',
+  'vbscript:',
+  'blob:',
+  'file:',
+  'about:',
+]);
+
+/**
+ * The scheme of `uri` as a browser would read it, lowercase and with the colon,
+ * or `null` when there is none.
+ *
+ * The WHATWG `URL` parser is what browsers use, so its answer is the one that
+ * counts: it lowercases the scheme, drops leading and trailing C0 controls and
+ * spaces, and removes every tab and newline (`" JaVa\tScript:x"` is
+ * `javascript:`).
+ *
+ * When it throws (the string is not an absolute URL), the scheme is read
+ * by hand instead, after removing every control character and every kind of
+ * white space, wherever it is. That is more than any browser removes, on
+ * purpose: such a string cannot be used as a redirect target anyway (the code
+ * is sent with `new URL(redirectUri)`, which throws on it), so reading too
+ * much of a scheme into it can only refuse something that never worked, while
+ * `java\0script:` and the like are refused for what they are trying to be.
+ */
+export function redirectUriScheme(uri: string): string | null {
+  try {
+    return new URL(uri).protocol;
+  } catch {
+    // eslint-disable-next-line no-control-regex
+    const squeezed = uri.replace(/[\u0000-\u001f\u007f-\u009f\s]/g, '');
+    const match = /^([a-z][a-z0-9+.-]*):/i.exec(squeezed);
+    return match ? `${match[1].toLowerCase()}:` : null;
+  }
+}
+
+/** Whether `uri` has a scheme from {@link REFUSED_REDIRECT_URI_SCHEMES}. */
+export function hasRefusedRedirectUriScheme(uri: string): boolean {
+  const scheme = redirectUriScheme(uri);
+  return scheme !== null && REFUSED_REDIRECT_URI_SCHEMES.has(scheme);
+}
+
+/**
+ * Whether the browser may be sent to `uri`: by a redirect, or by a link on a
+ * page of this server. It must be an absolute URL (what the WHATWG parser
+ * accepts without a base) and its scheme must not be a refused one.
+ *
+ * This is the check `/authorize` makes on the requested redirect URI, after it
+ * matched the client's registered list, and the check the refusal page makes
+ * before it links back to the client.
+ */
+export function isUsableRedirectUri(uri: unknown): uri is string {
+  if (typeof uri !== 'string') return false;
+  let protocol: string;
+  try {
+    protocol = new URL(uri).protocol;
+  } catch {
+    return false;
+  }
+  return !REFUSED_REDIRECT_URI_SCHEMES.has(protocol);
+}
+
+/**
  * Hosts that name the user's own machine. Only these get the loopback port
  * exception below; every other host is matched byte for byte.
  *

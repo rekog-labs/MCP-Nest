@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'bun:test';
-import { matchesRegisteredRedirectUri } from './redirect-uri';
+import {
+  REFUSED_REDIRECT_URI_SCHEMES,
+  hasRefusedRedirectUriScheme,
+  isUsableRedirectUri,
+  matchesRegisteredRedirectUri,
+  redirectUriScheme,
+} from './redirect-uri';
 
 describe('matchesRegisteredRedirectUri', () => {
   it('accepts an exact match', () => {
@@ -196,5 +202,125 @@ describe('matchesRegisteredRedirectUri', () => {
         false,
       );
     });
+  });
+});
+
+/**
+ * Each of these is, to a browser, one of the refused schemes. The second
+ * column is what `redirectUriScheme` must read out of it.
+ */
+const REFUSED: [string, string][] = [
+  ['javascript:alert(document.domain)//', 'javascript:'],
+  ['data:text/html,<script>alert(1)</script>', 'data:'],
+  ['vbscript:msgbox(1)', 'vbscript:'],
+  ['blob:https://app.example.com/0b1c', 'blob:'],
+  ['file:///etc/passwd', 'file:'],
+  ['about:blank', 'about:'],
+  // Case: the WHATWG parser lowercases the scheme.
+  ['JaVaScRiPt:alert(1)', 'javascript:'],
+  ['DATA:text/html,x', 'data:'],
+  ['ABOUT:blank', 'about:'],
+  // Leading and trailing C0 controls and spaces: the parser strips them.
+  [' javascript:alert(1)', 'javascript:'],
+  ['\u0000javascript:alert(1)', 'javascript:'],
+  ['\u0001\u001fjavascript:alert(1)', 'javascript:'],
+  ['\tjavascript:alert(1)\n', 'javascript:'],
+  // Tabs and newlines anywhere: the parser removes them.
+  ['java\tscript:alert(1)', 'javascript:'],
+  ['java\nscript:alert(1)', 'javascript:'],
+  ['java\rscript:alert(1)', 'javascript:'],
+  ['javascript\t:alert(1)', 'javascript:'],
+  // The parser throws on these; the fallback reads the scheme anyway.
+  ['java\u0000script:alert(1)', 'javascript:'],
+  ['java script:alert(1)', 'javascript:'],
+  ['﻿javascript:alert(1)', 'javascript:'],
+  [' javascript:alert(1)', 'javascript:'],
+  ['file://[bad/x', 'file:'],
+];
+
+/** Legitimate redirect URIs, of every kind MCP clients use. */
+const USABLE = [
+  'http://localhost:8080/callback',
+  'http://localhost/callback',
+  'http://127.0.0.1:3118/callback',
+  'http://[::1]:41234/callback',
+  'https://app.example.com/cb',
+  'cursor://anysphere.cursor-retrieval/oauth/user-mcp/callback',
+  'vscode://vscode.github-authentication/did-authenticate',
+  'com.example.app:/callback',
+  'urn:ietf:wg:oauth:2.0:oob',
+  // The parser strips the space, and the code is sent with `new URL()`.
+  ' https://app.example.com/cb',
+];
+
+/** Not an absolute URL: `new URL()` throws, so no redirect to them can work. */
+const NOT_ABSOLUTE = [
+  'not a url',
+  '/relative',
+  '//app.example.com/cb',
+  '',
+  'http://localhost:*/callback',
+  // Neither of these is a scheme, to the parser nor to a browser.
+  '%6Aavascript:alert(1)',
+  'javascript&colon;alert(1)',
+];
+
+describe('redirectUriScheme', () => {
+  it.each(REFUSED)('reads %j as %s', (uri, scheme) => {
+    expect(redirectUriScheme(uri)).toBe(scheme);
+  });
+
+  it('reads the scheme of a native client', () => {
+    expect(redirectUriScheme('com.example.app:/callback')).toBe(
+      'com.example.app:',
+    );
+    expect(redirectUriScheme('cursor://x/cb')).toBe('cursor:');
+  });
+
+  it('finds no scheme where there is none', () => {
+    expect(redirectUriScheme('/relative')).toBeNull();
+    expect(redirectUriScheme('not a url')).toBeNull();
+    expect(redirectUriScheme('%6Aavascript:alert(1)')).toBeNull();
+    expect(redirectUriScheme('')).toBeNull();
+  });
+});
+
+describe('hasRefusedRedirectUriScheme', () => {
+  it.each(REFUSED.map(([uri]) => uri))('refuses %j', (uri) => {
+    expect(hasRefusedRedirectUriScheme(uri)).toBe(true);
+  });
+
+  it.each(USABLE)('accepts %j', (uri) => {
+    expect(hasRefusedRedirectUriScheme(uri)).toBe(false);
+  });
+
+  it.each(NOT_ABSOLUTE)('leaves %j to the parseability check', (uri) => {
+    expect(hasRefusedRedirectUriScheme(uri)).toBe(false);
+  });
+
+  it('refuses exactly the documented schemes', () => {
+    expect([...REFUSED_REDIRECT_URI_SCHEMES].sort()).toEqual(
+      ['about:', 'blob:', 'data:', 'file:', 'javascript:', 'vbscript:'].sort(),
+    );
+  });
+});
+
+describe('isUsableRedirectUri', () => {
+  it.each(USABLE)('accepts %j', (uri) => {
+    expect(isUsableRedirectUri(uri)).toBe(true);
+  });
+
+  it.each(REFUSED.map(([uri]) => uri))('refuses %j', (uri) => {
+    expect(isUsableRedirectUri(uri)).toBe(false);
+  });
+
+  it.each(NOT_ABSOLUTE)('refuses %j, which is not an absolute URL', (uri) => {
+    expect(isUsableRedirectUri(uri)).toBe(false);
+  });
+
+  it('refuses what is not a string', () => {
+    expect(isUsableRedirectUri(undefined)).toBe(false);
+    expect(isUsableRedirectUri(['https://app.example.com/cb'])).toBe(false);
+    expect(isUsableRedirectUri({ toString: () => 'https://x/cb' })).toBe(false);
   });
 });

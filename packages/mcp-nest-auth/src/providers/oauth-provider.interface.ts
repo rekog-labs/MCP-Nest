@@ -318,7 +318,9 @@ export interface AccessDeniedRenderContext {
    *
    * Absent when the client's redirect URI has a scheme that must not be the
    * target of a link on this server's origin (`javascript:`, `data:` and the
-   * like).
+   * like). Registration, Client ID Metadata Documents and `/authorize` refuse
+   * such redirect URIs, so that only happens to a sign-in that was already
+   * under way, or a client a custom store hands back.
    */
   continueUrl?: string;
 }

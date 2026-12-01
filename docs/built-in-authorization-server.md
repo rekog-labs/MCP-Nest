@@ -401,6 +401,32 @@ no userinfo endpoint), so it:
 
 Omitting it is not an error; a conforming pre-2026 client must not be locked out.
 
+#### Redirect URIs
+
+`redirect_uris` are not limited to `https`: a loopback client uses
+`http://127.0.0.1:<port>/…` or `http://localhost:<port>/…`, and a native client a
+scheme of its own (`cursor://…`, `vscode://…`, `com.example.app:/callback`). What
+is refused is a scheme a browser would run as script or that points at local data:
+**`javascript:`, `data:`, `vbscript:`, `blob:`, `file:` and `about:`**, in any
+case and with any control characters, tabs or newlines a browser would strip
+(` JavaScript:`, `java\tscript:`). One such URI refuses the whole registration,
+with a `400` (RFC 7591 §3.2.2):
+
+```json
+{
+  "statusCode": 400,
+  "error": "invalid_redirect_uri",
+  "error_description": "redirect_uris[0] uses the \"javascript:\" scheme, which is not allowed in a redirect URI",
+  "message": "redirect_uris[0] uses the \"javascript:\" scheme, which is not allowed in a redirect URI"
+}
+```
+
+`/authorize` checks the requested `redirect_uri` the same way, for clients a store
+already held before this check existed (or that a custom `IOAuthStore` returns): it
+answers `400 Invalid redirect_uri`, without redirecting, both for these schemes and
+for a value that is not an absolute URL at all (`/callback`, `not a url`), which no
+authorization response could ever be sent to.
+
 > **TypeORM users:** `application_type` is a new nullable column on
 > `rekog_mcp_auth_clients`. With `synchronize: true` it is added automatically;
 > migration-managed deployments need an `ADD COLUMN application_type` (nullable
@@ -578,8 +604,11 @@ effects.
   page with `accessDenied.render`; it gets `reason`, `user`, `client`,
   `clientId` and `continueUrl`. Escape what you interpolate, and link to
   `continueUrl`, or the client waits for an answer that never comes.
-  `continueUrl` is absent when the client's redirect URI has a scheme that must
-  not be a link target (`javascript:`, `data:` and the like). The page is sent
+  A redirect URI with a scheme that must not be a link target (`javascript:`,
+  `data:` and the like) is [refused](#redirect-uris) at registration and at
+  `/authorize`, so `continueUrl` is always there, except for a sign-in that was
+  already under way when that check was added: there it is absent rather than a
+  `javascript:` link. The page is sent
   with a `Content-Security-Policy` that allows no scripts, so a custom page
   cannot use them.
 - At the token endpoint, the answer is `400` with
@@ -737,7 +766,10 @@ On the response and the document:
   entire binding between "the URL we fetched" and "the identity we are about to
   grant", so it fails closed: a document whose `client_id` differs only by a
   default port or host case is rejected.
-- `client_name` non-empty; `redirect_uris` a non-empty array of strings.
+- `client_name` non-empty; `redirect_uris` a non-empty array of strings, none of
+  them with a `javascript:`, `data:`, `vbscript:`, `blob:`, `file:` or `about:`
+  scheme (the [registration rule](#redirect-uris); one such URI refuses the
+  document).
 - The **authorization request's `redirect_uri` must be one of them**, matched
   exactly — except the port of a loopback URI (see above).
 - No `client_secret` / `client_secret_expires_at`, and not
