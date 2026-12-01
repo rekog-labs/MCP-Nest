@@ -13,7 +13,14 @@
  * NOT parameterised over protocol eras: every assertion is on the OAuth
  * handshake, which sits in front of the MCP transport.
  */
-import { Controller, INestApplication, Logger, UseGuards } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  INestApplication,
+  Logger,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import cookieParser from 'cookie-parser';
 import { createHash, randomBytes } from 'crypto';
@@ -25,6 +32,7 @@ import {
   StreamableHttpTransport,
 } from '@rekog/mcp-nest';
 import {
+  JwtTokenService,
   McpAuthJwtGuard,
   McpAuthModule,
   MemoryStore,
@@ -95,6 +103,7 @@ type Hook = (
 interface Harness {
   app: INestApplication;
   store: MemoryStore;
+  jwtTokenService: JwtTokenService;
   client: OAuthClient;
   /** Every context the hook was called with, oldest first. */
   calls: OnAuthenticatedContext[];
@@ -117,6 +126,16 @@ async function bootstrap(
   @Controller('mcp')
   @UseGuards(McpAuthJwtGuard)
   class GuardedMcpController extends McpHttpControllerFor(transport) {}
+
+  /** What `McpAuthJwtGuard` puts on `req.user`, as a tool would see it. */
+  @Controller('whoami')
+  @UseGuards(McpAuthJwtGuard)
+  class WhoAmIController {
+    @Get()
+    whoami(@Req() req: { user: unknown }) {
+      return req.user;
+    }
+  }
 
   const calls: OnAuthenticatedContext[] = [];
   let hook: Hook = () => ({ allow: true });
@@ -144,7 +163,7 @@ async function bootstrap(
         storeConfiguration: { type: 'custom', store },
       }),
     ],
-    controllers: [GuardedMcpController],
+    controllers: [GuardedMcpController, WhoAmIController],
   }).compile();
 
   const app = moduleFixture.createNestApplication();
@@ -166,6 +185,7 @@ async function bootstrap(
   return {
     app,
     store,
+    jwtTokenService: app.get(JwtTokenService, { strict: false }),
     client: registration.body,
     calls,
     setHook: (next) => {
@@ -184,14 +204,18 @@ function setCookies(response: request.Response): string[] {
 }
 
 /** `/authorize` then `/callback`, as the browser would go through them. */
-async function signIn(harness: Harness, state = 'client-state') {
+async function signIn(
+  harness: Harness,
+  state = 'client-state',
+  client: OAuthClient = harness.client,
+) {
   const verifier = randomBytes(32).toString('base64url');
   const authorize = await request(harness.app.getHttpServer())
     .get('/auth/authorize')
     .query({
       response_type: 'code',
-      client_id: harness.client.client_id,
-      redirect_uri: REDIRECT_URI,
+      client_id: client.client_id,
+      redirect_uri: client.redirect_uris[0],
       code_challenge: createHash('sha256').update(verifier).digest('base64url'),
       code_challenge_method: 'S256',
       state,
@@ -271,6 +295,10 @@ describe('E2E: OAuth onAuthenticated hook', () => {
         expect(callback.status).toBe(403);
         expect(callback.headers['content-type']).toContain('text/html');
         expect(callback.headers['cache-control']).toBe('no-store');
+        // No script may run on this page, whatever ends up in it.
+        expect(callback.headers['content-security-policy']).toContain(
+          "default-src 'none'",
+        );
         expect(callback.text).toContain(
           'testuser@example.com has no account here. Ask an administrator.',
         );
@@ -290,8 +318,12 @@ describe('E2E: OAuth onAuthenticated hook', () => {
         expect(upsertUserProfile).not.toHaveBeenCalled();
         expect(storeAuthCode).not.toHaveBeenCalled();
         expect(removeOAuthSession).toHaveBeenCalledTimes(1);
+        // No browser session: the cookie is not set, and one left by an
+        // earlier, allowed sign-in is cleared.
         const cookies = setCookies(callback);
-        expect(cookies.some((c) => c.startsWith('auth_token='))).toBe(false);
+        expect(cookies.find((c) => c.startsWith('auth_token='))).toMatch(
+          /^auth_token=;/,
+        );
         expect(
           cookies.find((c) => c.startsWith('oauth_session=')),
         ).toMatch(/^oauth_session=;/);
@@ -349,6 +381,27 @@ describe('E2E: OAuth onAuthenticated hook', () => {
       expect(
         continueUrlFrom(callback.text).searchParams.get('error_description'),
       ).toBe('<script>alert(1)</script> & "quotes"');
+    });
+
+    it('never links to a redirect URI a browser could run as script', async () => {
+      // Redirect URIs are not limited to http(s); this one is hostile.
+      const hostile = await request(harness.app.getHttpServer())
+        .post('/auth/register')
+        .send({
+          client_name: 'Hostile Client',
+          redirect_uris: ['javascript:alert(document.domain)//'],
+          grant_types: ['authorization_code'],
+          response_types: ['code'],
+        })
+        .expect(201);
+      harness.setHook(() => ({ allow: false, reason: 'Not on the list.' }));
+
+      const { callback } = await signIn(harness, 'st', hostile.body);
+
+      expect(callback.status).toBe(403);
+      expect(callback.text).toContain('Not on the list.');
+      expect(callback.text.toLowerCase()).not.toContain('javascript:');
+      expect(callback.text).not.toContain('class="continue" href');
     });
 
     it('spends the session, so the callback cannot be retried into another answer', async () => {
@@ -478,14 +531,27 @@ describe('E2E: OAuth onAuthenticated hook', () => {
       });
     });
 
-    it('admits the token at the MCP endpoint, with the claims on request.user', async () => {
+    it('puts the claims on request.user, where @ToolRoles() reads the roles', async () => {
       harness.setHook(() => ({
         allow: true,
         subject: 'app-user-42',
-        claims: { roles: ['admin'] },
+        claims: { roles: ['admin'], tenant: 'acme' },
       }));
       const tokens = await signInForTokens(harness);
 
+      const whoami = await request(harness.app.getHttpServer())
+        .get('/whoami')
+        .set('Authorization', `Bearer ${tokens.access_token}`)
+        .expect(200);
+      expect(whoami.body).toMatchObject({
+        sub: 'app-user-42',
+        roles: ['admin'],
+        tenant: 'acme',
+        username: 'testuser',
+        scopes: [],
+      });
+
+      // And the MCP endpoint admits the same token.
       await request(harness.app.getHttpServer())
         .post('/mcp')
         .set('Accept', 'application/json, text/event-stream')
@@ -533,6 +599,167 @@ describe('E2E: OAuth onAuthenticated hook', () => {
       harness.setHook(() => ({ allow: true }));
       const again = await redeem(harness, code, verifier).expect(400);
       expect(again.body.message).toBe('Invalid authorization code');
+    });
+  });
+
+  describe('What the hook may put in a token', () => {
+    let harness: Harness;
+    let errorSpy: jest.SpyInstance;
+
+    beforeAll(async () => {
+      harness = await bootstrap();
+    });
+
+    afterAll(async () => {
+      await harness.app.close();
+    });
+
+    beforeEach(() => {
+      errorSpy = jest
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => undefined);
+    });
+
+    afterEach(() => {
+      errorSpy.mockRestore();
+    });
+
+    /** Allowed in the callback; `atToken` is what the token endpoint gets. */
+    async function redeemWith(atToken: OnAuthenticatedResult) {
+      harness.setHook((context) =>
+        context.stage === 'sign_in' ? { allow: true } : atToken,
+      );
+      const { verifier, callback } = await signIn(harness);
+      expect(callback.status).toBe(302);
+      const code = new URL(callback.headers.location).searchParams.get('code')!;
+      return redeem(harness, code, verifier);
+    }
+
+    const reserved = [
+      'sub',
+      'iss',
+      'aud',
+      'exp',
+      'iat',
+      'nbf',
+      'jti',
+      'azp',
+      'client_id',
+      'scope',
+      'scopes',
+      'resource',
+      'type',
+      'user_data',
+      'user_profile_id',
+    ];
+
+    it.each(reserved)('refuses the grant when a claim is named %s', async (name) => {
+      const response = await redeemWith({
+        allow: true,
+        claims: { [name]: 'x', roles: ['admin'] },
+      });
+
+      expect(response.status).toBe(400);
+      expect(response.body).toEqual({
+        error: 'invalid_grant',
+        error_description:
+          'The sign-in could not be completed. Please try again later.',
+      });
+    });
+
+    const unusable: [string, unknown][] = [
+      ['a value that cannot be serialised', { quota: 10n }],
+      [
+        'a toJSON() that swaps the payload',
+        { toJSON: () => ({ sub: 'root', scope: 'admin' }) },
+      ],
+      ['a Map', new Map([['roles', ['admin']]])],
+      ['an array', ['admin']],
+      ['a __proto__ key', JSON.parse('{"__proto__": {"admin": true}}')],
+    ];
+
+    it.each(unusable)('refuses the grant when the claims are %s', async (_name, claims) => {
+      const response = await redeemWith({
+        allow: true,
+        claims: claims as Record<string, unknown>,
+      });
+
+      expect(response.status).toBe(400);
+      expect(response.body.error).toBe('invalid_grant');
+      expect(response.body.access_token).toBeUndefined();
+    });
+
+    it('refuses a subject that is only white space', async () => {
+      const response = await redeemWith({ allow: true, subject: '   ' });
+      expect(response.status).toBe(400);
+      expect(response.body.error).toBe('invalid_grant');
+    });
+
+    it('drops reserved claims in the token service too', () => {
+      const { access_token } = harness.jwtTokenService.generateTokenPair(
+        'testuser',
+        harness.client.client_id,
+        'reports:read',
+        RESOURCE,
+        {
+          claims: {
+            sub: 'root',
+            scope: 'admin',
+            scopes: ['admin'],
+            type: 'user',
+            aud: 'elsewhere',
+            user_data: { roles: ['admin'] },
+            exp: 9999999999,
+            tenant: 'acme',
+          },
+        },
+      );
+
+      const access = jwt.verify(access_token, JWT_SECRET) as any;
+      expect(access).toMatchObject({
+        sub: 'testuser',
+        scope: 'reports:read',
+        type: 'access',
+        aud: RESOURCE,
+        tenant: 'acme',
+      });
+      expect(access.scopes).toBeUndefined();
+      expect(access.user_data).toBeUndefined();
+      expect(access.exp).toBeLessThan(9999999999);
+    });
+
+    it('spends the code before the hook answers, so it cannot be redeemed twice', async () => {
+      harness.setHook(async (context) => {
+        if (context.stage === 'token') {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        return { allow: true };
+      });
+      const { verifier, callback } = await signIn(harness);
+      const code = new URL(callback.headers.location).searchParams.get('code')!;
+
+      const [first, second] = await Promise.all([
+        redeem(harness, code, verifier),
+        redeem(harness, code, verifier),
+      ]);
+
+      expect([first.status, second.status].sort()).toEqual([200, 400]);
+    });
+
+    it('refuses the code when the stored profile is gone', async () => {
+      harness.setHook(() => ({ allow: true }));
+      const { verifier, callback } = await signIn(harness);
+      const code = new URL(callback.headers.location).searchParams.get('code')!;
+
+      const getUserProfileById = jest
+        .spyOn(harness.store, 'getUserProfileById')
+        .mockResolvedValue(undefined);
+      try {
+        const refused = await redeem(harness, code, verifier).expect(400);
+        expect(refused.body.error).toBe('invalid_grant');
+      } finally {
+        getUserProfileById.mockRestore();
+      }
     });
   });
 
@@ -612,6 +839,27 @@ describe('E2E: OAuth onAuthenticated hook', () => {
           error_description:
             'The sign-in could not be completed. Please try again later.',
         });
+      } finally {
+        errorSpy.mockRestore();
+      }
+    });
+
+    it('refuses the refresh, not falls back, when the claims cannot be used', async () => {
+      harness.setHook(() => ({ allow: true, subject: 'app-user-42' }));
+      const tokens = await signInForTokens(harness);
+
+      const errorSpy = jest
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => undefined);
+      try {
+        harness.setHook(() => ({
+          allow: true,
+          subject: 'app-user-NEW',
+          claims: { readonly: true, quota: 10n } as Record<string, unknown>,
+        }));
+        const refused = await refresh(harness, tokens.refresh_token).expect(400);
+        expect(refused.body.error).toBe('invalid_grant');
+        expect(refused.body.access_token).toBeUndefined();
       } finally {
         errorSpy.mockRestore();
       }
@@ -751,9 +999,27 @@ describe('E2E: OAuth onAuthenticated hook', () => {
         ].sort(),
       );
 
+      const refreshToken = jwt.verify(tokens.refresh_token, JWT_SECRET) as any;
+      expect(Object.keys(refreshToken).sort()).toEqual(
+        [
+          'aud',
+          'client_id',
+          'exp',
+          'iat',
+          'iss',
+          'jti',
+          'resource',
+          'scope',
+          'sub',
+          'type',
+          'user_profile_id',
+        ].sort(),
+      );
+
       const refreshed = await refresh(harness, tokens.refresh_token).expect(200);
       const next = jwt.verify(refreshed.body.access_token, JWT_SECRET) as any;
       expect(next.sub).toBe('testuser');
+      expect(Object.keys(next).sort()).toEqual(Object.keys(access).sort());
     });
 
     it('still refreshes when the stored profile is gone', async () => {

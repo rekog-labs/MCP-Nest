@@ -251,7 +251,9 @@ export interface OnAuthenticatedContext {
   /**
    * The person, as `profileMapper` returned it. At the `'sign_in'` stage this is
    * the fresh answer of the IdP; at the `'token'` stage it is the profile the
-   * store kept at sign-in (`raw` included, as far as the store keeps it).
+   * store kept at sign-in. What comes back is up to the store: the TypeORM
+   * store keeps the `OAuthUserProfile` fields only, with `raw` as JSON, and an
+   * absent optional field may be `null`.
    */
   profile: OAuthUserProfile;
   /** `OAuthProviderConfig.name` of the IdP that authenticated the person. */
@@ -277,10 +279,11 @@ export type OnAuthenticatedResult =
       /**
        * Extra claims for the access token, next to `user_data`: for example
        * `{ roles: ['admin'] }`, which `@ToolRoles()` then reads. Used from the
-       * `'token'` stage. The claims the server sets itself (`sub`, `iss`,
+       * `'token'` stage. Plain JSON data only. Reserved names (`sub`, `iss`,
        * `aud`, `exp`, `iat`, `nbf`, `jti`, `azp`, `client_id`, `scope`,
-       * `resource`, `type`, `user_data`, `user_profile_id`) cannot be set here;
-       * a result that names one counts as a failed hook.
+       * `scopes`, `resource`, `type`, `user_data`, `user_profile_id`) cannot be
+       * set here; a result that names one, or that cannot be serialised,
+       * counts as a failed hook.
        */
       claims?: Record<string, unknown>;
     }
@@ -312,8 +315,12 @@ export interface AccessDeniedRenderContext {
    * `error=access_denied`, `error_description`, `state` and `iss`
    * (RFC 6749 §4.1.2.1). A page that does not link to it leaves the client
    * waiting for an answer.
+   *
+   * Absent when the client's redirect URI has a scheme that must not be the
+   * target of a link on this server's origin (`javascript:`, `data:` and the
+   * like).
    */
-  continueUrl: string;
+  continueUrl?: string;
 }
 
 /** The page a person sees when {@link OAuthUserModuleOptions.onAuthenticated} refuses them. */

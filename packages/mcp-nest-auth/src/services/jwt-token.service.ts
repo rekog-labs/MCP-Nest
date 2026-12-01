@@ -2,6 +2,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { randomBytes } from 'crypto';
 import * as jwt from 'jsonwebtoken';
 import type { OAuthModuleOptions } from '../providers/oauth-provider.interface';
+import { RESERVED_CLAIMS } from './on-authenticated';
 
 export interface JwtPayload {
   sub: string; // user_id
@@ -92,9 +93,9 @@ export class JwtTokenService {
       user_data?: any;
       /**
        * Extra claims for the access token only (the `claims` of
-       * `onAuthenticated`). Spread first, so a claim this method sets itself
-       * always wins. Not copied to the refresh token: the hook answers again
-       * at every refresh.
+       * `onAuthenticated`). Reserved names are dropped, so no claim this
+       * server gives a meaning to can come from here. Not copied to the
+       * refresh token: the hook answers again at every refresh.
        */
       claims?: Record<string, unknown>;
     },
@@ -106,7 +107,11 @@ export class JwtTokenService {
     const jti = randomBytes(16).toString('hex'); // JWT ID for tracking
 
     const accessTokenPayload: any = {
-      ...(extras?.claims ?? {}),
+      ...Object.fromEntries(
+        Object.entries(extras?.claims ?? {}).filter(
+          ([name]) => !RESERVED_CLAIMS.has(name),
+        ),
+      ),
       sub: userId,
       azp: clientId, // Use azp instead of client_id
       iss: this.issuer,

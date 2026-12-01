@@ -33,6 +33,7 @@ import { ClientService } from './services/client.service';
 import { ConsentService } from './services/consent.service';
 import {
   decideSignIn,
+  isSafeLinkTarget,
   renderDefaultAccessDeniedPage,
 } from './services/on-authenticated';
 import { JwtTokenService, TokenPair } from './services/jwt-token.service';
@@ -773,6 +774,9 @@ export function createMcpOAuthController(
     ) {
       await this.store.removeOAuthSession(session.sessionId);
       res.clearCookie('oauth_session');
+      // The browser-session cookie of an earlier, allowed sign-in must not
+      // outlive a refusal.
+      res.clearCookie('auth_token');
 
       this.logger.log(
         `Sign-in refused by onAuthenticated: client ${session.clientId}, ` +
@@ -791,17 +795,23 @@ export function createMcpOAuthController(
         }
       }
 
+      // Redirect URIs are not limited to http(s) — a native client may use a
+      // scheme of its own — but this is the one place a client-chosen URI
+      // becomes a link on this origin, so the script-capable schemes are kept
+      // out of it. The person still reads the reason; that client gets no
+      // answer.
+      const continueUrl = this.authorizationErrorUrl(
+        session.redirectUri!,
+        'access_denied',
+        reason,
+        session.oauthState,
+      );
       const context = {
         reason,
         user: profile,
         ...(client ? { client } : {}),
         clientId: session.clientId!,
-        continueUrl: this.authorizationErrorUrl(
-          session.redirectUri!,
-          'access_denied',
-          reason,
-          session.oauthState,
-        ),
+        ...(isSafeLinkTarget(continueUrl) ? { continueUrl } : {}),
       };
       const custom = this.options.accessDenied?.render;
       const html = custom
@@ -813,6 +823,13 @@ export function createMcpOAuthController(
         .type('html')
         // The page names the person and the reason; nothing may keep a copy.
         .set('cache-control', 'no-store')
+        // No scripts at all, also for a custom page: with no script source
+        // allowed, a `javascript:` link does nothing even if one got in.
+        .set(
+          'content-security-policy',
+          "default-src 'none'; style-src 'unsafe-inline'; img-src https: data:; " +
+            "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        )
         .send(html);
     }
 
@@ -1378,21 +1395,21 @@ export function createMcpOAuthController(
       }
 
       // The code proved who the client is and that the person signed in; this
-      // asks whether they may still have tokens, and as whom. A refusal spends
-      // the code: it must not be redeemable on a second try.
-      let grant: { subject?: string; claims?: Record<string, unknown> };
-      try {
-        grant = await this.authorizeTokenGrant(
-          'authorization_code',
-          userData,
-          clientCredentials.client_id,
-          authCode.scope,
-          authCode.resource,
-        );
-      } catch (error) {
+      // asks whether they may still have tokens, and as whom. The code is spent
+      // *before* the hook is asked: a refusal must not leave it redeemable, and
+      // neither must the time the hook takes — a second request with the same
+      // code would otherwise find it still there. Without a hook the code is
+      // removed where it always was, after the tokens exist.
+      if (this.options.onAuthenticated) {
         await this.store.removeAuthCode(code);
-        throw error;
       }
+      const grant = await this.authorizeTokenGrant(
+        'authorization_code',
+        userData,
+        clientCredentials.client_id,
+        authCode.scope,
+        authCode.resource,
+      );
 
       const tokens = this.jwtTokenService.generateTokenPair(
         grant.subject ?? authCode.user_id,
@@ -1497,6 +1514,13 @@ export function createMcpOAuthController(
           },
         );
       } catch (e) {
+        // The fallback mints from the old refresh token alone, so it knows
+        // nothing of what the hook just answered. With a hook, tokens without
+        // its `subject` and `claims` are worse than no tokens.
+        if (this.options.onAuthenticated) {
+          this.logger.error('Failed to mint the refreshed tokens', e);
+          throw new BadRequestException('Failed to refresh token');
+        }
         this.logger.warn(
           'Refresh flow failed using enriched path, fallback',
           e,

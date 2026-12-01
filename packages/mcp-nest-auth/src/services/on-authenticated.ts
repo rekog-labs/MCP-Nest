@@ -6,11 +6,14 @@ import type {
 } from '../providers/oauth-provider.interface';
 
 /**
- * Claims this server sets itself. A hook result that names one is refused as a
- * whole: silently dropping `sub` or `scope` from `claims` would mint a token
- * that differs from what the hook asked for.
+ * Claims a hook cannot set: the ones this server sets itself, the registered
+ * JWT claims, and `scopes`, which `McpAuthJwtGuard` would read as the granted
+ * scopes of a token whose `scope` is empty — past narrowing and consent. A hook
+ * result that names one is refused as a whole: silently dropping `sub` or
+ * `scope` from `claims` would mint a token that differs from what the hook
+ * asked for.
  */
-const RESERVED_CLAIMS = new Set([
+export const RESERVED_CLAIMS: ReadonlySet<string> = new Set([
   'sub',
   'iss',
   'aud',
@@ -21,11 +24,39 @@ const RESERVED_CLAIMS = new Set([
   'azp',
   'client_id',
   'scope',
+  'scopes',
   'resource',
   'type',
   'user_data',
   'user_profile_id',
+  // Never claims; as keys they only ever come from a careless JSON.parse.
+  '__proto__',
+  'constructor',
+  'prototype',
 ]);
+
+/**
+ * Schemes a browser can run as script, or that read local data, when they are
+ * the target of a link. A redirect URI may legitimately have a custom scheme
+ * (a native client), so this is a deny list, not "http(s) only".
+ */
+const UNSAFE_LINK_SCHEMES = new Set([
+  'javascript:',
+  'data:',
+  'vbscript:',
+  'blob:',
+  'file:',
+  'about:',
+]);
+
+/** Whether `url` may be the `href` of a link on a page of this server. */
+export function isSafeLinkTarget(url: string): boolean {
+  try {
+    return !UNSAFE_LINK_SCHEMES.has(new URL(url).protocol.toLowerCase());
+  } catch {
+    return false;
+  }
+}
 
 /** What the person and the client are told when the hook gave no reason. */
 export const DEFAULT_DENIAL_REASON = 'You are not allowed to sign in here.';
@@ -81,33 +112,18 @@ export async function decideSignIn(
           `${typeof allow}`,
       );
     }
-    if (subject !== undefined && (typeof subject !== 'string' || !subject)) {
+    if (
+      subject !== undefined &&
+      (typeof subject !== 'string' || !subject.trim())
+    ) {
       throw new TypeError(
         'onAuthenticated returned a `subject` that is not a non-empty string',
       );
     }
-    if (claims !== undefined) {
-      if (typeof claims !== 'object' || claims === null || Array.isArray(claims)) {
-        throw new TypeError(
-          'onAuthenticated returned `claims` that is not a plain object',
-        );
-      }
-      const reserved = Object.keys(claims).filter((name) =>
-        RESERVED_CLAIMS.has(name),
-      );
-      if (reserved.length > 0) {
-        throw new TypeError(
-          'onAuthenticated returned claims the server sets itself: ' +
-            `${reserved.join(', ')}. Use \`subject\` for \`sub\`.`,
-        );
-      }
-    }
     return {
       allow: true,
       ...(subject !== undefined ? { subject } : {}),
-      ...(claims !== undefined
-        ? { claims: claims as Record<string, unknown> }
-        : {}),
+      ...(claims !== undefined ? { claims: plainClaims(claims) } : {}),
     };
   } catch (error) {
     logger.error(
@@ -118,6 +134,43 @@ export async function decideSignIn(
     );
     return { allow: false, reason: FAILED_HOOK_REASON };
   }
+}
+
+/**
+ * The hook's `claims`, as the plain JSON data that will be signed.
+ *
+ * Checked on a JSON copy, not on the object the hook returned: the copy is
+ * exactly what `jwt.sign` would serialise, so a `toJSON()` cannot swap the
+ * payload after the reserved names were checked, and a value that cannot be
+ * serialised at all (a BigInt, a cycle) fails here — as a refused sign-in —
+ * instead of inside the token service.
+ */
+function plainClaims(claims: unknown): Record<string, unknown> {
+  const prototype: unknown =
+    typeof claims === 'object' && claims !== null
+      ? Object.getPrototypeOf(claims)
+      : undefined;
+  if (prototype !== Object.prototype && prototype !== null) {
+    throw new TypeError(
+      'onAuthenticated returned `claims` that is not a plain object',
+    );
+  }
+  const copy: unknown = JSON.parse(JSON.stringify(claims));
+  if (typeof copy !== 'object' || copy === null || Array.isArray(copy)) {
+    throw new TypeError(
+      'onAuthenticated returned `claims` that is not a plain object',
+    );
+  }
+  const reserved = Object.getOwnPropertyNames(copy).filter((name) =>
+    RESERVED_CLAIMS.has(name),
+  );
+  if (reserved.length > 0) {
+    throw new TypeError(
+      `onAuthenticated returned reserved claims: ${reserved.join(', ')}. ` +
+        'Use `subject` for `sub`.',
+    );
+  }
+  return copy as Record<string, unknown>;
 }
 
 /** Every interpolated value is escaped: the reason and the client name are not ours. */
@@ -135,7 +188,9 @@ function escapeHtml(value: string): string {
  * and no scripts, like the consent page. It does not redirect on its own: the
  * client may not show `error_description`, so this page is the one place the
  * person is sure to read the reason. The link takes them — and the
- * `access_denied` answer — back to the client.
+ * `access_denied` answer — back to the client. It is left out when the client's
+ * redirect URI is not something a link may point at (`javascript:` and the
+ * like): escaping makes a value safe as text, not as a link target.
  */
 export function renderDefaultAccessDeniedPage(
   ctx: AccessDeniedRenderContext,
@@ -191,7 +246,11 @@ export function renderDefaultAccessDeniedPage(
     MCP server for <strong>${clientName}</strong>.
   </p>
   <p class="reason" role="alert">${escapeHtml(ctx.reason)}</p>
-  <a class="continue" href="${escapeHtml(ctx.continueUrl)}">Return to ${clientName}</a>
+  ${
+    ctx.continueUrl && isSafeLinkTarget(ctx.continueUrl)
+      ? `<a class="continue" href="${escapeHtml(ctx.continueUrl)}">Return to ${clientName}</a>`
+      : ''
+  }
 </main>
 </body>
 </html>`;

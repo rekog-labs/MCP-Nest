@@ -574,12 +574,18 @@ effects.
   page takes the browser to the client's `redirect_uri` with
   `error=access_denied`, `error_description=<reason>`, `state` and `iss`
   (RFC 6749 §4.1.2.1). The page is there because a client is free not to show
-  `error_description`. Replace it with `accessDenied.render`; it gets `reason`,
-  `user`, `client`, `clientId` and `continueUrl`. Escape what you interpolate,
-  and link to `continueUrl`, or the client waits for an answer that never comes.
+  `error_description`. An earlier `auth_token` cookie is cleared. Replace the
+  page with `accessDenied.render`; it gets `reason`, `user`, `client`,
+  `clientId` and `continueUrl`. Escape what you interpolate, and link to
+  `continueUrl`, or the client waits for an answer that never comes.
+  `continueUrl` is absent when the client's redirect URI has a scheme that must
+  not be a link target (`javascript:`, `data:` and the like). The page is sent
+  with a `Content-Security-Policy` that allows no scripts, so a custom page
+  cannot use them.
 - At the token endpoint, the answer is `400` with
-  `{ "error": "invalid_grant", "error_description": "<reason>" }`. A refused
-  authorization code is spent.
+  `{ "error": "invalid_grant", "error_description": "<reason>" }`. With a hook
+  set, an authorization code is spent before the hook is asked, so a refused
+  code cannot be used again.
 - The `reason` is shown to the person and sent to the client. Without one, a
   generic sentence is used.
 
@@ -589,9 +595,13 @@ effects.
   place of the IdP username.
 - `claims` are added to the access token, next to `user_data`.
   `McpAuthJwtGuard` puts them on `req.user`, so `claims: { roles: [...] }` is
-  what `@ToolRoles()` reads. A claim that the server sets itself (`sub`, `iss`,
-  `aud`, `exp`, `iat`, `nbf`, `jti`, `azp`, `client_id`, `scope`, `resource`,
-  `type`, `user_data`, `user_profile_id`) cannot be set this way.
+  what `@ToolRoles()` reads. They must be plain JSON data. These names are
+  reserved and cannot be set: `sub`, `iss`, `aud`, `exp`, `iat`, `nbf`, `jti`,
+  `azp`, `client_id`, `scope`, `scopes`, `resource`, `type`, `user_data`,
+  `user_profile_id`. A result that names one, or that cannot be serialised, is a
+  failed hook (see below). A claim named `username`, `email`, `name`,
+  `displayName` or `avatarUrl` is shown on `req.user` in place of the value
+  from the IdP profile.
 - Both are taken from the `'token'` stage. At a refresh, what the hook returns
   replaces what the earlier token had.
 
@@ -605,8 +615,13 @@ refusing it: a person you removed or deactivated gets `invalid_grant` on every
 try, and gets tokens again only if the hook allows them again. Access tokens
 that were already issued stay valid until they expire
 (`jwtAccessTokenExpiresIn`); use a short lifetime if a removal must take effect
-fast. With the hook set, a refresh whose stored user profile cannot be loaded is
-refused too.
+fast.
+
+**The hook needs the stored profile.** With the hook set, a code or a refresh
+whose stored user profile cannot be loaded is refused, because the hook cannot
+be asked. With the in-memory store this means that the refresh tokens of
+before a restart, or of another instance, are refused, and those people sign in
+again. Use the TypeORM store or a custom store to keep them.
 
 **Without the hook, nothing changes.**
 
