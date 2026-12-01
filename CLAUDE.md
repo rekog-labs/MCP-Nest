@@ -57,9 +57,8 @@ Do not read `LATEST_PROTOCOL_VERSION` from the SDK as "the newest revision we sp
 - Skills (SEP-2640, `McpServerOptions.skills`, `packages/mcp-nest/src/mcp/skills/`) are served by the
   SDK's `SkillsExtension`, attached through a facade that captures its `registerResource()` call:
   the strategy binds its own `resources/*` handlers, so a plain `attach(server)` leaves skill
-  files unreadable. `ext/skills` exists only from SDK 2.4.0, newer than the peer range's floor — it is
-  `require`d lazily (`skills/load-sdk-skills.ts`); import only *types* from it elsewhere. See
-  `docs/skills.md`.
+  files unreadable. `ext/skills` exists only from SDK 2.4.0, which is the floor of the
+  `@modelcontextprotocol/server`/`core` peer range. See `docs/skills.md`.
 - `jest.config.js` at the root is a dead leftover; tests run under `bun test`.
 - The only root lockfile is `package-lock.json` (CI uses `npm ci`). Do not add a root `bun.lock`.
 - Releases: create a GitHub release `vX.Y.Z` → `publish.yml`. Security patches release

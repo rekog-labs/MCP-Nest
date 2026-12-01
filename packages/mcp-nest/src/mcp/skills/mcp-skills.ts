@@ -5,19 +5,18 @@ import type {
   ResourceTemplate,
   ServerContext,
 } from '@modelcontextprotocol/server';
-import type {
-  Skill,
-  SkillCatalog,
-  SkillCatalogChanges,
-  SkillCatalogOptions,
-  SkillSource,
+import {
   SkillsExtension,
-  SkillsOptions,
-  SkillWarning,
+  type Skill,
+  type SkillCatalog,
+  type SkillCatalogChanges,
+  type SkillCatalogOptions,
+  type SkillSource,
+  type SkillsOptions,
+  type SkillWarning,
 } from '@modelcontextprotocol/server/ext/skills';
 import type { Logger } from '@nestjs/common';
 import { isDefinedSkill } from './define-skill';
-import { loadSdkSkills } from './load-sdk-skills';
 import {
   isSkillFiles,
   isSkillsExtension,
@@ -142,7 +141,6 @@ export class McpSkills {
   async start(): Promise<void> {
     this.started = true;
     if (this.options.source) {
-      const { SkillsExtension } = loadSdkSkills();
       const extension = new SkillsExtension({
         source: this.options.source,
         ...definedOnly({
@@ -266,7 +264,6 @@ export class McpSkills {
   }
 
   private async build(announce: boolean): Promise<SkillCatalogChanges> {
-    const { SkillsExtension } = loadSdkSkills();
     let catalog: SkillCatalog;
     try {
       await this.merged.verify();

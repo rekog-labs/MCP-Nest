@@ -483,7 +483,9 @@ Envelope problems come back as well-formed JSON-RPC errors, never an empty body
 
 The modern era needs MCP SDK **`2.0.0-beta.5`** or newer — the first release
 matching the final `2026-07-28` wire. `beta.4` ships the pre-final shape and is
-interop-broken against conforming peers.
+interop-broken against conforming peers. `@rekog/mcp-nest` itself needs
+`@modelcontextprotocol/server` and `core` **`2.4.0`** or newer (the Skills
+extension), which covers both.
 
 ```bash
 npm install @modelcontextprotocol/server \

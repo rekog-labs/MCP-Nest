@@ -241,8 +241,7 @@ export interface McpServerOptions {
    * ```
    *
    * Skills load when the strategy starts, and startup fails if a folder is
-   * missing. Requires `@modelcontextprotocol/server` 2.4.0 or newer. See
-   * `docs/skills.md`.
+   * missing. See `docs/skills.md`.
    */
   skills?: McpSkillsOption;
   /** Mutate the SDK server right after creation (instrumentation, etc.). */
