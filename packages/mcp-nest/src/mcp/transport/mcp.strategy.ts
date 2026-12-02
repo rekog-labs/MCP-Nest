@@ -1166,7 +1166,10 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
     if (result && typeof result === 'object' && Array.isArray(result.content)) {
       return result;
     }
-    const defaultContent = [{ type: 'text', text: JSON.stringify(result) }];
+    const defaultContent =
+      result === undefined || result === null
+        ? []
+        : [{ type: 'text', text: JSON.stringify(result) }];
     if (outputSchema) {
       // A tool's own setting wins over the server-wide one, in both directions.
       const skipValidation =
