@@ -14,6 +14,15 @@ class VoidTools {
   voidTool() {}
 
   @Tool({
+    name: 'async-void-tool',
+    description: 'An async tool that performs a side effect and returns nothing',
+    parameters: z.object({}),
+  })
+  async asyncVoidTool() {
+    await Promise.resolve();
+  }
+
+  @Tool({
     name: 'null-tool',
     description: 'A tool that returns null',
     parameters: z.object({}),
@@ -40,7 +49,7 @@ describe.each(ERAS)('E2E: void tool results (%s era)', (era) => {
     await app.close();
   });
 
-  it.each(['void-tool', 'null-tool'])(
+  it.each(['void-tool', 'async-void-tool', 'null-tool'])(
     'serializes %s as empty content',
     async (name) => {
       const client = await createEraClient(era, serverPort);
