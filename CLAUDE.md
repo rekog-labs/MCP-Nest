@@ -42,6 +42,7 @@ Do not read `LATEST_PROTOCOL_VERSION` from the SDK as "the newest revision we sp
 - `npm run conformance:tasks` — the suite's SEP-2663 (tasks) server scenarios against
   `tests/conformance/tasks-server.ts`: one process, then two replicas on one SQLite store behind a
   round-robin proxy. Needs network for `npx`.
+  Both conformance scripts run in CI as the `conformance` job of `pipeline.yml` (not a required check).
 - `npm run examples:local` / `npm run examples:published` — repoint examples at local vs published packages
 - Each `examples/<project>` is a standalone npm project — see `examples/README.md`
 
