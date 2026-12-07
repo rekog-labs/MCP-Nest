@@ -39,6 +39,9 @@ Do not read `LATEST_PROTOCOL_VERSION` from the SDK as "the newest revision we sp
 - `npm run e2e` — e2e suite driven by a pinned OLD MCP client; `npm run e2e:local` builds first
 - `npm run conformance:skills` — the official MCP conformance suite's SEP-2640 server scenarios
   against `tests/conformance/skills-server.ts` (both eras, two catalogs). Needs network for `npx`.
+- `npm run conformance:tasks` — the suite's SEP-2663 (tasks) server scenarios against
+  `tests/conformance/tasks-server.ts`: one process, then two replicas on one SQLite store behind a
+  round-robin proxy. Needs network for `npx`.
 - `npm run examples:local` / `npm run examples:published` — repoint examples at local vs published packages
 - Each `examples/<project>` is a standalone npm project — see `examples/README.md`
 
@@ -59,6 +62,12 @@ Do not read `LATEST_PROTOCOL_VERSION` from the SDK as "the newest revision we sp
   the strategy binds its own `resources/*` handlers, so a plain `attach(server)` leaves skill
   files unreadable. `ext/skills` exists only from SDK 2.4.0, which is the floor of the
   `@modelcontextprotocol/server`/`core` peer range. See `docs/skills.md`.
+- Tasks (`io.modelcontextprotocol/tasks`, `2026-07-28` only, `packages/mcp-nest/src/mcp/tasks/`): the option
+  `task` of `@Tool` runs the tool's whole Nest pipeline in the background; `McpTasks` is the ONE place that
+  changes a task (compare-and-set on the `McpTaskStore`, a terminal task never changes). The server keeps no
+  task state of its own, so any replica serves `tasks/*`. Inside a task a `ProtocolError` thrown in the
+  pipeline is masked by Nest like any error; `runAsTask` work runs outside it. `npm run conformance:tasks`
+  runs the suite on one process and on two replicas. See `docs/tasks.md`.
 - `jest.config.js` at the root is a dead leftover; tests run under `bun test`.
 - The only root lockfile is `package-lock.json` (CI uses `npm ci`). Do not add a root `bun.lock`.
 - Releases: create a GitHub release `vX.Y.Z` → `publish.yml`. Security patches release
