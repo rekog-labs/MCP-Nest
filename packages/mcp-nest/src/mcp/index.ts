@@ -5,6 +5,7 @@ export * from './filters/mcp-exception.filter';
 export * from './utils/normalize-endpoint';
 export * from './mrtr';
 export * from './skills';
+export * from './tasks';
 
 // Microservice transport strategy API
 export * from './transport/mcp-transport.constants';
