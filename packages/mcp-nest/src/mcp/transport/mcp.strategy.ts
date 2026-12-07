@@ -70,7 +70,6 @@ import { McpTaskOutcome, McpTasks } from '../tasks/mcp-tasks';
 import {
   CreateTaskResult,
   McpTaskCreateOptions,
-  McpTaskHandle,
   McpTaskRequest,
   McpTaskStore,
   TASKS_EXTENSION_ID,
