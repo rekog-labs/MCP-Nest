@@ -287,6 +287,9 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
   }
 
   async close() {
+    // Before the transports and before Nest destroys the providers that the
+    // background work of a task may still use.
+    await this.tasks.shutdown();
     for (const transport of this.options.transports) {
       try {
         await transport.close();

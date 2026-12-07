@@ -56,6 +56,14 @@ in the background**: guards, interceptors, pipes, the handler and exception
 filters apply to the work exactly as to a plain call. For any other client
 the same tool is a plain call, and `ctx.task` is `undefined`.
 
+What runs **before** the task exists: the unknown-tool check, `@ToolScopes()`
+/ `@ToolRoles()` / `@PublicTool()`, and the validation of `parameters`; a
+refusal there is the same error as for a plain call. A Nest **guard** or
+**pipe** runs in the background with the rest of the pipeline, so its refusal
+is a task that is `completed` with `isError`. Request-scoped providers work:
+they live as long as the work. The raw request (`@Ctx() ctx`,
+`ctx.getRawRequest()`) is an HTTP request that has its answer already.
+
 | Option of `task` | Default | Meaning |
 | --- | --- | --- |
 | `support` | `'optional'` | `'required'`: a client without the extension (and every 2025-era client) gets `-32021` with `requiredCapabilities.extensions`, before the handler runs |
@@ -94,6 +102,15 @@ exception handler, as it is for a plain call, so it completes the task with
 There is no progress or log stream for a task (the request that started it
 has its answer already): `ctx.log` goes to the server log, and a progress
 `message` becomes the status message.
+
+When a cancel aborts the work, the `AbortError` it throws goes through Nest's
+RPC exception handler, which logs one `ERROR` line for it unless an exception
+filter handles it ([`McpExceptionFilter`](./custom-controllers.md) does, with
+no log). The task is `cancelled` either way.
+
+`app.close()` (the strategy's `close()`) aborts the work that runs in the
+process and marks those tasks `failed`, before Nest destroys the providers
+the work may use.
 
 ## Input in the middle of a task
 
@@ -162,6 +179,10 @@ await this.tasks.complete(taskId, { content: [{ type: 'text', text: 'Imported 12
 ```
 
 Put the strategy's instance in DI: `{ provide: McpTasks, useValue: strategy.tasks }`.
+A worker in another process has no strategy: it makes its own on the same
+store, `{ provide: McpTasks, useFactory: (store: PgTaskStore) => new McpTasks({ store: { type: 'custom', store } }), inject: [PgTaskStore] }`.
+An app with several [named servers](./multiple-servers.md) has one `McpTasks`
+for each: give each its own token.
 
 | `McpTasks` | |
 | --- | --- |
@@ -259,13 +280,21 @@ owner check, before anything is read out or changed:
 
 ```typescript
 class GatedMcpStrategy extends McpStrategy {
+  constructor(options: McpServerOptions, private readonly audit: AuditLog) {
+    super(options);
+  }
+
   protected override async beforeTaskRequest(request: McpTaskRequest, ctx: McpContext) {
     // request.method, request.taskId, request.task (the stored task), request.inputResponses
     await this.audit.record(ctx.getUser(), request.method, request.taskId);
-    if (!this.allowed(ctx)) throw new ProtocolError(-32003, 'Not allowed');
+    if (ctx.getUser()?.readOnly) throw new ProtocolError(-32003, 'Not allowed');
   }
 }
+// main.ts: new GatedMcpStrategy(options, auditLog), the same as any strategy
 ```
+
+`tasks/*` are not tool calls, so a Nest guard or interceptor of a tool does
+not see them; this method is their gate.
 
 A `ProtocolError` it throws goes to the client with its code and message;
 anything else is `-32603` "Internal error" and goes only to the log.

@@ -723,3 +723,22 @@ describe('Tasks — replicas that share one store', () => {
     expect(seen.aborted).toContain('replica-cancel');
   });
 });
+
+describe('Tasks — app.close() stops the work', () => {
+  it('aborts the running work and fails its task', async () => {
+    const store = new InMemoryTaskStore();
+    const { app, port } = await bootstrapMcpApp({
+      controllers: [TaskTools],
+      tasks: { store: { type: 'custom', store } },
+    });
+    const { json } = await callTool(port, 'slow_compute', {
+      seconds: 60,
+      label: 'shutdown',
+    });
+    await app.close();
+    expect(seen.aborted).toContain('shutdown');
+    const task = await store.get(json.result.taskId);
+    expect(task?.status).toBe('failed');
+    expect(task?.error?.message).toContain('shut down');
+  });
+});

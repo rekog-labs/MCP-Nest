@@ -30,8 +30,10 @@ import type {
 } from '../tasks/task.types';
 
 /**
- * What the strategy gives a context of a `tools/call` for tasks. Internal: a
- * handler uses the methods of {@link McpContext}.
+ * What the strategy gives a context of a `tools/call` for tasks. A handler
+ * uses the methods of {@link McpContext} instead.
+ *
+ * @internal
  */
 export interface McpContextTasks {
   /** The client declared the tasks extension on this request, and the server serves it. */
@@ -152,7 +154,7 @@ export class McpContext
      * by the strategy, so calling {@link getUser} costs nothing extra.
      */
     private readonly userResolver?: () => AuthenticatedUser | undefined,
-    private readonly tasks?: McpContextTasks,
+    private readonly taskBinding?: McpContextTasks,
   ) {
     super(args);
     // On the modern era there is no connection to push down: server-initiated
@@ -163,11 +165,11 @@ export class McpContext
     // The legacy era keeps its original behaviour byte-for-byte: session-aware
     // connections push over the connection, and the per-request stateless mode
     // has nowhere to send anything at all.
-    if (tasks?.handle) {
+    if (taskBinding?.handle) {
       // The request that started a task has its answer already, so nothing can
       // ride its stream, and the spec has no progress or log for a task.
       // Progress with a message becomes the task's status message.
-      this.reportProgress = this.createTaskReportProgress(tasks.handle);
+      this.reportProgress = this.createTaskReportProgress(taskBinding.handle);
       this.log = this.createTaskLog();
     } else if (this.isModern) {
       this.reportProgress = this.createRelatedReportProgress();
@@ -395,7 +397,7 @@ export class McpContext
    * inside {@link runAsTask}.
    */
   get task(): McpTaskHandle | undefined {
-    return this.tasks?.handle;
+    return this.taskBinding?.handle;
   }
 
   /**
@@ -404,7 +406,7 @@ export class McpContext
    * legacy era, which has no such extension.
    */
   clientSupportsTasks(): boolean {
-    return this.tasks?.supported ?? false;
+    return this.taskBinding?.supported ?? false;
   }
 
   /**
@@ -425,7 +427,7 @@ export class McpContext
     work: (task: McpTaskHandle) => Promise<unknown>,
     options?: McpTaskCreateOptions,
   ): Promise<CreateTaskResult> {
-    return this.taskBinding().run(work, options);
+    return this.requireTaskBinding().run(work, options);
   }
 
   /**
@@ -435,14 +437,14 @@ export class McpContext
    * {@link clientSupportsTasks} is false.
    */
   createTask(options?: McpTaskCreateOptions): Promise<CreateTaskResult> {
-    return this.taskBinding().create(options);
+    return this.requireTaskBinding().create(options);
   }
 
-  private taskBinding(): McpContextTasks {
-    if (!this.tasks) {
+  private requireTaskBinding(): McpContextTasks {
+    if (!this.taskBinding) {
       throw new Error('Tasks are only available in a tools/call handler');
     }
-    return this.tasks;
+    return this.taskBinding;
   }
 
   private createTaskReportProgress(

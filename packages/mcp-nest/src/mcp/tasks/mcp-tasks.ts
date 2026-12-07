@@ -366,6 +366,39 @@ export class McpTasks {
     });
   }
 
+  /**
+   * Stop the work that runs in this process: its signal aborts, and each task
+   * is `failed` (it would be at the end of its lease anyway). The strategy
+   * calls it from `close()`, so `app.close()` does not leave work running on
+   * providers that are being destroyed.
+   */
+  async shutdown(): Promise<void> {
+    const running = [...this.running.entries()];
+    await Promise.all(
+      running.map(async ([taskId, entry]) => {
+        try {
+          await this.settle(
+            taskId,
+            {
+              error: {
+                code: ProtocolErrorCode.InternalError,
+                message: 'The server that ran this task shut down',
+              },
+            },
+            false,
+          );
+        } catch (error) {
+          this.logger.warn(
+            `Task ${taskId}: not marked failed at shutdown (${(error as Error).message})`,
+          );
+        }
+        entry.abort.abort(
+          new DOMException('The server shut down', 'AbortError'),
+        );
+      }),
+    );
+  }
+
   private handle(taskId: string, entry: RunningTask): McpTaskHandle {
     const { signal } = entry.abort;
     return {
