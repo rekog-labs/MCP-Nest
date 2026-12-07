@@ -23,6 +23,29 @@ import {
   McpRequest,
   SerializableValue,
 } from '../interfaces';
+import type {
+  CreateTaskResult,
+  McpTaskCreateOptions,
+  McpTaskHandle,
+} from '../tasks/task.types';
+
+/**
+ * What the strategy gives a context of a `tools/call` for tasks. A handler
+ * uses the methods of {@link McpContext} instead.
+ *
+ * @internal
+ */
+export interface McpContextTasks {
+  /** The client declared the tasks extension on this request, and the server serves it. */
+  supported: boolean;
+  create(options?: McpTaskCreateOptions): Promise<CreateTaskResult>;
+  run(
+    work: (task: McpTaskHandle) => Promise<unknown>,
+    options?: McpTaskCreateOptions,
+  ): Promise<CreateTaskResult>;
+  /** Set when this context runs inside a task. */
+  handle?: McpTaskHandle;
+}
 
 export type McpTransportKind = 'stdio' | 'streamable-http';
 
@@ -131,6 +154,7 @@ export class McpContext
      * by the strategy, so calling {@link getUser} costs nothing extra.
      */
     private readonly userResolver?: () => AuthenticatedUser | undefined,
+    private readonly taskBinding?: McpContextTasks,
   ) {
     super(args);
     // On the modern era there is no connection to push down: server-initiated
@@ -141,7 +165,13 @@ export class McpContext
     // The legacy era keeps its original behaviour byte-for-byte: session-aware
     // connections push over the connection, and the per-request stateless mode
     // has nowhere to send anything at all.
-    if (this.isModern) {
+    if (taskBinding?.handle) {
+      // The request that started a task has its answer already, so nothing can
+      // ride its stream, and the spec has no progress or log for a task.
+      // Progress with a message becomes the task's status message.
+      this.reportProgress = this.createTaskReportProgress(taskBinding.handle);
+      this.log = this.createTaskLog();
+    } else if (this.isModern) {
       this.reportProgress = this.createRelatedReportProgress();
       this.log = this.createRelatedLog();
     } else if (this.getSession().stateless) {
@@ -355,6 +385,90 @@ export class McpContext
    */
   getRequestState<T = unknown>(): T | undefined {
     return this.sdkContext?.mcpReq.requestState<T>();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Tasks (extension io.modelcontextprotocol/tasks, protocol revision 2026-07-28)
+  // ---------------------------------------------------------------------------
+
+  /**
+   * The task this handler runs in, or `undefined` for a plain call. Set for a
+   * tool with the option `task` when the client declared the extension, and
+   * inside {@link runAsTask}.
+   */
+  get task(): McpTaskHandle | undefined {
+    return this.taskBinding?.handle;
+  }
+
+  /**
+   * Whether this call may become a task: the client declared the tasks
+   * extension on this request and the server serves it. Always `false` on the
+   * legacy era, which has no such extension.
+   */
+  clientSupportsTasks(): boolean {
+    return this.taskBinding?.supported ?? false;
+  }
+
+  /**
+   * Answer this call with a task now and run `work` in the background: its
+   * return value is the tool result (formatted as a tool's, output schema
+   * included), and what it throws ends the task as a tool call ends. For a tool
+   * with `task: { manual: true }`, for example on the last round of a multi
+   * round trip:
+   *
+   * ```ts
+   * if (!name) return inputRequired({ … });
+   * return ctx.runAsTask(async (task) => `Hello, ${name}`);
+   * ```
+   *
+   * Throws `-32021` when {@link clientSupportsTasks} is false.
+   */
+  runAsTask(
+    work: (task: McpTaskHandle) => Promise<unknown>,
+    options?: McpTaskCreateOptions,
+  ): Promise<CreateTaskResult> {
+    return this.requireTaskBinding().run(work, options);
+  }
+
+  /**
+   * Make a task that the host finishes itself, later and maybe in another
+   * process, through `McpTasks` (`complete`, `fail`, `requestInput`…). Return
+   * the result as the tool's answer. Throws `-32021` when
+   * {@link clientSupportsTasks} is false.
+   */
+  createTask(options?: McpTaskCreateOptions): Promise<CreateTaskResult> {
+    return this.requireTaskBinding().create(options);
+  }
+
+  private requireTaskBinding(): McpContextTasks {
+    if (!this.taskBinding) {
+      throw new Error('Tasks are only available in a tools/call handler');
+    }
+    return this.taskBinding;
+  }
+
+  private createTaskReportProgress(
+    handle: McpTaskHandle,
+  ): (progress: Progress) => Promise<void> {
+    return async (progress: Progress) => {
+      const message = (progress as { message?: unknown }).message;
+      if (typeof message === 'string') await handle.setStatusMessage(message);
+    };
+  }
+
+  private createTaskLog(): Context['log'] {
+    const send =
+      (level: 'debug' | 'log' | 'warn' | 'error') =>
+      (message: string, context?: SerializableValue) =>
+        this.logger?.[level](
+          context === undefined ? message : `${message} ${JSON.stringify(context)}`,
+        );
+    return {
+      debug: send('debug'),
+      info: send('log'),
+      warn: send('warn'),
+      error: send('error'),
+    };
   }
 
   private get progressToken(): string | number | undefined {

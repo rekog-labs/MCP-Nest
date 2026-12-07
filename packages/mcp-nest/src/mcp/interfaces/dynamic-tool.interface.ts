@@ -4,6 +4,7 @@ import {
   ToolAnnotations,
   ToolInputSchema,
 } from '../decorators/tool.decorator';
+import type { ToolTaskOptions } from '../tasks/task.types';
 
 /**
  * Handler function signature for dynamically registered tools.
@@ -53,6 +54,8 @@ export interface DynamicToolDefinition {
   annotations?: ToolAnnotations;
   /** Additional metadata */
   _meta?: Record<string, any>;
+  /** Run a call as a task; see `ToolOptions.task`. */
+  task?: boolean | ToolTaskOptions;
   /** Handler function that executes the tool */
   handler: DynamicToolHandler;
   /** Mark as public (accessible without authentication) */

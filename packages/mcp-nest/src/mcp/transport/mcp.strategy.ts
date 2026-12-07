@@ -6,9 +6,12 @@ import {
   Server,
 } from '@nestjs/microservices';
 import {
+  CLIENT_CAPABILITIES_META_KEY,
+  InputResponses,
   McpServer,
   GetPromptResult,
   isInputRequiredResult,
+  MissingRequiredClientCapabilityError,
   ListToolsResult,
   ProtocolError,
   PromptArgument,
@@ -62,7 +65,16 @@ import {
   McpHandlerExtras,
   McpMethodRef,
 } from './mcp-transport.constants';
-import { McpContext, McpSessionSeed } from './mcp-context';
+import { McpContext, McpContextTasks, McpSessionSeed } from './mcp-context';
+import { isTaskHandle, McpTaskOutcome, McpTasks } from '../tasks/mcp-tasks';
+import {
+  McpTaskHandle,
+  McpTaskCreateOptions,
+  McpTaskRequest,
+  McpTaskStore,
+  TASKS_EXTENSION_ID,
+  ToolTaskOptions,
+} from '../tasks/task.types';
 import {
   McpSkillResources,
   McpSkills,
@@ -103,6 +115,30 @@ interface PromptCapability {
 }
 
 let strategyIdCounter = 0;
+
+/** The `-32021` of a call that needs the tasks extension from a client that did not declare it. */
+const missingTasksCapability = () =>
+  new MissingRequiredClientCapabilityError(
+    { requiredCapabilities: { extensions: { [TASKS_EXTENSION_ID]: {} } } },
+    'Missing required client capability: the tasks extension',
+  );
+
+/** Whether this request declared the tasks extension in its `_meta` envelope. */
+const declaresTasks = (sdkContext?: ServerContext): boolean =>
+  sdkContext?.mcpReq.envelope?.[CLIENT_CAPABILITIES_META_KEY]?.extensions?.[
+    TASKS_EXTENSION_ID
+  ] !== undefined;
+
+/** `task: true` and `task: {…}` as one shape; `undefined` for a tool that never runs as a task. */
+const toolTaskOptions = (
+  task: boolean | ToolTaskOptions | undefined,
+): ToolTaskOptions | undefined =>
+  task === true ? {} : task ? task : undefined;
+
+// For `tasks/update` too: its `inputResponses` is not in the params a handler
+// sees, because the SDK lifts it, as for every multi round trip, to
+// `ctx.mcpReq.inputResponses`.
+const TaskIdParams = z.looseObject({ taskId: z.string() });
 
 /**
  * The default `McpServerOptions.resolveUser`: the user a Nest guard (or
@@ -160,6 +196,13 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
    */
   private readonly skillResources = new WeakMap<McpServer, McpSkillResources>();
 
+  /**
+   * The tasks of this server (`McpServerOptions.tasks`): the store and every
+   * change of a task. Use it to finish a task that the host runs itself;
+   * `{ provide: McpTasks, useValue: strategy.tasks }` puts it in DI.
+   */
+  public readonly tasks: McpTasks;
+
   private readonly eventListeners = new Map<
     string,
     Array<(...a: any[]) => void>
@@ -179,7 +222,31 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
       this.logger,
       () => this.announceListChanged('resources'),
     );
+    this.tasks = new McpTasks(options.tasks, this.logger);
   }
+
+  /**
+   * Use this task store, for one that needs DI (a database pool). Call it
+   * before the server takes traffic. The same as `tasks.store` of the options.
+   */
+  setTaskStore(store: McpTaskStore): void {
+    this.tasks.setStore(store);
+  }
+
+  /**
+   * Runs on every `tasks/get`, `tasks/update` and `tasks/cancel`, after the
+   * task was found and checked against the caller, and before anything is read
+   * or changed for the client. Override it in a subclass to gate these calls as
+   * the tools are gated: throw a `ProtocolError` to refuse with its code;
+   * anything else that it throws is `-32603` and goes only to the log.
+   *
+   * `context.mcpRequest.method` is the `tasks/*` method.
+   */
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  protected beforeTaskRequest(
+    request: McpTaskRequest,
+    context: McpContext,
+  ): void | Promise<void> {}
 
   /** Provide the Nest HTTP adapter for HTTP transports (call after NestFactory.create). */
   setHttpAdapter(adapter: HttpServer): void {
@@ -214,6 +281,12 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
   }
 
   async close() {
+    // Nest calls this from `app.close()` after the providers' `onModuleDestroy`
+    // and `beforeApplicationShutdown` hooks (it closes the microservices in
+    // `dispose()`), so work still running here may meet closed resources; a
+    // host that needs it stopped first calls `tasks.shutdown()` from such a
+    // hook itself. See docs/tasks.md.
+    await this.tasks.shutdown();
     for (const transport of this.options.transports) {
       try {
         await transport.close();
@@ -616,6 +689,14 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
       },
     );
 
+    // Tasks are an extension of 2026-07-28 only: in 2025 `tasks/get` is a core
+    // method of another design, and a 2025 client cannot declare the extension.
+    if (session?.era === 'modern' && this.servesTasks()) {
+      server.server.registerCapabilities({
+        extensions: { [TASKS_EXTENSION_ID]: {} },
+      });
+    }
+
     const mutated = this.options.serverMutator
       ? this.options.serverMutator(server)
       : server;
@@ -713,6 +794,17 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
       this.bindResourceHandlers(server, session, rawRequest);
     }
     if (declared.prompts) this.bindPromptHandlers(server, session, rawRequest);
+    if (session.era === 'modern' && declared.extensions?.[TASKS_EXTENSION_ID]) {
+      this.bindTaskHandlers(server, session, rawRequest);
+    }
+  }
+
+  /** The server serves the tasks extension: it is configured, or a tool runs as a task. */
+  private servesTasks(): boolean {
+    return (
+      this.options.tasks !== undefined ||
+      this.getTools().some((tool) => tool.metadata.task)
+    );
   }
 
   /**
@@ -736,6 +828,7 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
     session: McpSessionSeed,
     rawRequest?: unknown,
     sdkContext?: ServerContext,
+    tasks?: McpContextTasks,
   ): McpContext {
     const era = session.era ?? 'legacy';
     // Protocol sessions were removed in 2026-07-28, so a modern request never
@@ -753,6 +846,7 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
       // the resolver — and so a handler that does asks the same cached question
       // `@ToolScopes()` was judged on.
       () => this.getUser(rawRequest),
+      tasks,
     );
   }
 
@@ -947,21 +1041,70 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
         request.params.arguments = validation.data as Record<string, unknown>;
       }
 
+      // Tasks (2026-07-28): only for a client that declared the extension on
+      // this very request; a tool that needs one refuses any other client
+      // before its handler runs.
+      const taskOptions = toolTaskOptions(tool.metadata.task);
+      const clientTasks =
+        session.era === 'modern' &&
+        !!server.server.getCapabilities().extensions?.[TASKS_EXTENSION_ID] &&
+        declaresTasks(sdkCtx);
+      if (taskOptions?.support === 'required' && !clientTasks) {
+        throw missingTasksCapability();
+      }
+
+      const args = request.params.arguments ?? {};
+      const tasks = this.contextTasks(server, tool, clientTasks, () => ctx);
       const ctx = this.buildContext(
         server,
         request,
         session,
         rawRequest,
         sdkCtx,
+        tasks,
       );
+      if (taskOptions && !taskOptions.manual && clientTasks) {
+        // The whole pipeline of the tool runs inside the task, so its guards,
+        // interceptors, pipes and filters apply to the work as to a plain call.
+        try {
+          return await tasks.run((handle) =>
+            tool.invoke(
+              args,
+              this.buildContext(
+                server,
+                request,
+                session,
+                rawRequest,
+                sdkCtx,
+                this.contextTasks(server, tool, clientTasks, () => ctx, handle),
+              ),
+            ),
+          );
+        } catch (error) {
+          // The store or `taskOwner` failed: what it says (a connection
+          // string, say) goes to the log, never to the client.
+          if (error instanceof ProtocolError) throw error;
+          this.logger.error(
+            `No task was created for ${tool.metadata.name}`,
+            error as Error,
+          );
+          throw new ProtocolError(
+            ProtocolErrorCode.InternalError,
+            'Internal error',
+          );
+        }
+      }
       try {
-        const result = await tool.invoke(request.params.arguments ?? {}, ctx);
+        const result = await tool.invoke(args, ctx);
         const formatted = await this.formatToolResult(
           result,
           tool.metadata.outputSchema,
           tool.metadata.disableResponseValidation,
         );
         if (isInputRequiredResult(formatted)) return formatted;
+        // Only a handle of `ctx.runAsTask()` / `ctx.createTask()`, which are
+        // made only for a client with the extension.
+        if (isTaskHandle(formatted)) return formatted;
         // On the 2025 era a non-object `outputSchema` is advertised wrapped as
         // `{ result: <schema> }` (the SDK rewrites it in `tools/list`), so the
         // value must be wrapped as `{ result: <value> }` too. The SDK does this
@@ -974,6 +1117,10 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
         // eslint-disable-next-line @typescript-eslint/no-unsafe-return
         return server.server.projectCallToolResult(formatted, advertised);
       } catch (error) {
+        // `createTask()`/`runAsTask()` refused a client without the extension.
+        // Nest's exception handler has turned that `-32021` into an opaque
+        // error by now, so the binding remembers it.
+        if (tasks.refused) throw missingTasksCapability();
         // eslint-disable-next-line @typescript-eslint/no-unsafe-return
         return this.toErrorResult(error);
       }
@@ -1160,7 +1307,7 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
     outputSchema?: ToolInputSchema,
     disableResponseValidation?: boolean,
   ): Promise<any> {
-    if (isInputRequiredResult(result)) {
+    if (isInputRequiredResult(result) || isTaskHandle(result)) {
       return result;
     }
     if (result && typeof result === 'object' && Array.isArray(result.content)) {
@@ -1233,6 +1380,196 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
   }
 
   // ---------------------------------------------------------------------------
+  // Tasks (extension io.modelcontextprotocol/tasks, protocol revision 2026-07-28)
+  // ---------------------------------------------------------------------------
+
+  /**
+   * What a `tools/call` context gets for tasks: whether this call may become
+   * one, and the two ways to make it one. `context` is lazy, because the
+   * context is built with this. `handle`: the context runs inside that task.
+   */
+  private contextTasks(
+    server: McpServer,
+    tool: ToolCapability,
+    supported: boolean,
+    context: () => McpContext,
+    handle?: McpTaskHandle,
+  ): McpContextTasks & { refused?: boolean } {
+    const settings = toolTaskOptions(tool.metadata.task) ?? {};
+    const start = (options: McpTaskCreateOptions = {}, held: boolean) => {
+      if (handle) {
+        // The outer task would end with this one still working until its TTL.
+        throw new Error(
+          `Task ${handle.taskId} cannot start another task; it is one already`,
+        );
+      }
+      if (!supported) {
+        binding.refused = true;
+        throw missingTasksCapability();
+      }
+      return this.tasks.create({
+        owner: this.tasks.ownerOf(context()),
+        toolName: tool.metadata.name,
+        ttlMs: options.ttlMs !== undefined ? options.ttlMs : settings.ttlMs,
+        pollIntervalMs: options.pollIntervalMs ?? settings.pollIntervalMs,
+        statusMessage: options.statusMessage,
+        held,
+      });
+    };
+    const binding: McpContextTasks & { refused?: boolean } = {
+      supported,
+      ...(handle && { handle }),
+      create: async (options) =>
+        McpTasks.toCreateTaskResult(await start(options, false)),
+      run: async (work, options) => {
+        const task = await start(options, true);
+        this.tasks.run(task, (handle) =>
+          this.taskOutcome(server, tool, handle.signal, () => work(handle)),
+        );
+        return McpTasks.toCreateTaskResult(task);
+      },
+    };
+    return binding;
+  }
+
+  /**
+   * The end of a task's work, as the spec separates them: a result (an
+   * `isError` one included) is `completed`, a JSON-RPC error is `failed`. The
+   * result is formatted as a plain call's, output schema included.
+   */
+  private async taskOutcome(
+    server: McpServer,
+    tool: ToolCapability,
+    signal: AbortSignal,
+    work: () => Promise<unknown>,
+  ): Promise<McpTaskOutcome> {
+    try {
+      const formatted = await this.formatToolResult(
+        await work(),
+        tool.metadata.outputSchema,
+        tool.metadata.disableResponseValidation,
+      );
+      if (isInputRequiredResult(formatted) || isTaskHandle(formatted)) {
+        throw new ProtocolError(
+          ProtocolErrorCode.InternalError,
+          `Tool ${tool.metadata.name} answered a task with ${
+            isTaskHandle(formatted) ? 'another task' : 'input_required'
+          }; inside a task, ask with ctx.task.input()`,
+        );
+      }
+      const advertised = tool.metadata.outputSchema
+        ? advertisedOutputSchema(tool.metadata.outputSchema)
+        : undefined;
+      return {
+        result: server.server.projectCallToolResult(
+          formatted,
+          advertised,
+        ) as Record<string, unknown>,
+      };
+    } catch (error) {
+      // The work stopped because the task was cancelled: the task is terminal
+      // already and this outcome is dropped, so it is no error to log.
+      if (signal.aborted) {
+        return { error: { code: ProtocolErrorCode.InternalError, message: 'Aborted' } };
+      }
+      if (error instanceof ProtocolError) {
+        return {
+          error: {
+            code: error.code,
+            message: error.message,
+            ...(error.data !== undefined && { data: error.data }),
+          },
+        };
+      }
+      return { result: this.toErrorResult(error) as Record<string, unknown> };
+    }
+  }
+
+  private bindTaskHandlers(
+    server: McpServer,
+    session: McpSessionSeed,
+    rawRequest?: unknown,
+  ): void {
+    const serve = async <T>(
+      method: McpTaskRequest['method'],
+      params: { taskId: string; inputResponses?: Record<string, unknown> },
+      sdkCtx: ServerContext,
+      act: (task: McpTaskRequest['task']) => Promise<T>,
+    ): Promise<T> => {
+      if (!declaresTasks(sdkCtx)) throw missingTasksCapability();
+      try {
+        const ctx = this.buildContext(
+          server,
+          { method, params } as unknown as McpRequest,
+          session,
+          rawRequest,
+          sdkCtx,
+        );
+        const task = await this.tasks.get(params.taskId);
+        // Another caller's task is the same "not found" as no task, so an id
+        // tells nothing about whether it exists.
+        if (!task || (task.owner !== null && task.owner !== this.tasks.ownerOf(ctx))) {
+          throw new ProtocolError(
+            ProtocolErrorCode.InvalidParams,
+            'Failed to retrieve task: Task not found',
+          );
+        }
+        await this.beforeTaskRequest(
+          {
+            method,
+            taskId: params.taskId,
+            task,
+            ...(params.inputResponses && {
+              inputResponses: params.inputResponses as InputResponses,
+            }),
+          },
+          ctx,
+        );
+        return await act(task);
+      } catch (error) {
+        if (error instanceof ProtocolError) throw error;
+        this.logger.error(`${method} failed`, error as Error);
+        throw new ProtocolError(ProtocolErrorCode.InternalError, 'Internal error');
+      }
+    };
+
+    server.server.setRequestHandler(
+      'tasks/get',
+      { params: TaskIdParams },
+      (params, sdkCtx) =>
+        serve('tasks/get', params, sdkCtx, (task) =>
+          Promise.resolve(McpTasks.toDetailedTask(task)),
+        ) as never,
+    );
+    server.server.setRequestHandler(
+      'tasks/update',
+      { params: TaskIdParams },
+      (params, sdkCtx) => {
+        const inputResponses = (sdkCtx.mcpReq.inputResponses ??
+          {}) as InputResponses;
+        return serve(
+          'tasks/update',
+          { ...params, inputResponses },
+          sdkCtx,
+          async (task) => {
+            await this.tasks.answer(task.taskId, inputResponses);
+            return {};
+          },
+        ) as never;
+      },
+    );
+    server.server.setRequestHandler(
+      'tasks/cancel',
+      { params: TaskIdParams },
+      (params, sdkCtx) =>
+        serve('tasks/cancel', params, sdkCtx, async (task) => {
+          await this.tasks.cancel(task.taskId, 'Cancelled by the client');
+          return {};
+        }) as never,
+    );
+  }
+
+  // ---------------------------------------------------------------------------
   // Dynamic capability registration
   // ---------------------------------------------------------------------------
 
@@ -1274,6 +1611,7 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
         disableResponseValidation: definition.disableResponseValidation,
         annotations: definition.annotations,
         _meta: definition._meta,
+        task: definition.task,
         isPublic: definition.isPublic,
         requiredScopes: definition.requiredScopes,
         requiredScopesMatch: definition.requiredScopesMatch,

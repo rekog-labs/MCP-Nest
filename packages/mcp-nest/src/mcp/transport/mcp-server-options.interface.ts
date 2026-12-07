@@ -7,6 +7,7 @@ import {
 import { HttpServer } from '@nestjs/common';
 import { McpTransport } from './mcp-transport.interface';
 import type { McpSkillsOption } from '../skills/mcp-skills';
+import type { McpTasksOptions } from '../tasks/task.types';
 import type { AuthenticatedUser } from '../interfaces/authenticated-user.interface';
 import type { McpProtocolEra, McpTransportKind } from './mcp-context';
 
@@ -244,6 +245,13 @@ export interface McpServerOptions {
    * missing. See `docs/skills.md`.
    */
   skills?: McpSkillsOption;
+  /**
+   * Tasks (the `io.modelcontextprotocol/tasks` extension of `2026-07-28`,
+   * SEP-2663): the store, the owner of a task, and the defaults. The server
+   * serves the extension when this is set or any tool has the option `task`;
+   * the store is then in memory unless this names another. See `docs/tasks.md`.
+   */
+  tasks?: McpTasksOptions;
   /** Mutate the SDK server right after creation (instrumentation, etc.). */
   serverMutator?: (server: McpServer) => McpServer;
 

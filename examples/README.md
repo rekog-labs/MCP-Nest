@@ -30,6 +30,7 @@ bunx @modelcontextprotocol/inspector --cli http://localhost:3000/mcp \
 | --- | --- | --- |
 | [`tools`](./tools/) | [tools.md](../docs/tools.md) | tools, progress, output schema, elicitation, guards, filters |
 | [`mrtr`](./mrtr/) | [mrtr.md](../docs/mrtr.md) | Multi Round-Trip Requests: elicitation/sampling/roots via `inputRequired`, signed `requestState`, interactive client for both eras |
+| [`tasks`](./tasks/) | [tasks.md](../docs/tasks.md) | tasks on `2026-07-28`: a task tool with cancel, input mid-task, a task the host finishes through `McpTasks`, a scripted client |
 | [`resources`](./resources/) | [resources.md](../docs/resources.md) | static resources |
 | [`resource-templates`](./resource-templates/) | [resource-templates.md](../docs/resource-templates.md) | parameterized URI templates |
 | [`skills`](./skills/) | [skills.md](../docs/skills.md) | Agent Skills over MCP: a skills folder + `defineSkill()`, reload on `SIGHUP`, verifying client for both eras |

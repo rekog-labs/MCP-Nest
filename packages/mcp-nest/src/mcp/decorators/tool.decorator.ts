@@ -6,6 +6,7 @@ import {
 } from '@modelcontextprotocol/server';
 import { MCP_TOOL_METADATA_KEY } from './constants';
 import { mcpMessagePattern } from './mcp-message-pattern';
+import type { ToolTaskOptions } from '../tasks/task.types';
 
 /**
  * Schema accepted by a `@Tool`'s `parameters` / `outputSchema`.
@@ -44,6 +45,8 @@ export interface ToolMetadata {
   disableResponseValidation?: boolean;
   annotations?: SdkToolAnnotations;
   _meta?: Record<string, any>;
+  /** Run a call as a task; see `ToolOptions.task`. */
+  task?: boolean | ToolTaskOptions;
   // Security-related metadata
   securitySchemes?: SecurityScheme[];
   isPublic?: boolean;
@@ -73,6 +76,20 @@ export interface ToolOptions {
   disableResponseValidation?: boolean;
   annotations?: ToolAnnotations;
   _meta?: Record<string, any>;
+  /**
+   * Run a call of this tool as a task (extension `io.modelcontextprotocol/tasks`,
+   * protocol revision `2026-07-28`). For a client that declared the extension,
+   * the call answers at once with a task handle, and the tool's whole pipeline
+   * (guards, interceptors, pipes, the handler, filters) runs in the background;
+   * the client polls `tasks/get` for the result. `ctx.task` is the task there:
+   * its `signal` aborts on `tasks/cancel`, and `input()` asks the client for
+   * input. Any other client gets a plain call (or `-32021` with
+   * `support: 'required'`).
+   *
+   * `true` is `{ support: 'optional' }` with the server's defaults. See
+   * `docs/tasks.md`.
+   */
+  task?: boolean | ToolTaskOptions;
 }
 
 /**
