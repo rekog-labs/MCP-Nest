@@ -216,6 +216,32 @@ class TaskTools {
   }
 }
 
+@Injectable()
+@Controller()
+@McpController()
+class EdgeTools {
+  @Tool({ name: 'always_create', description: 'Makes a task, never asks', task: { manual: true } })
+  alwaysCreate(@Ctx() ctx: McpContext) {
+    return ctx.createTask();
+  }
+
+  @Tool({ name: 'always_run', description: 'Runs as a task, never asks', task: { manual: true } })
+  alwaysRun(@Ctx() ctx: McpContext) {
+    return ctx.runAsTask(() => Promise.resolve(say('ran')));
+  }
+
+  @Tool({ name: 'task_data', description: 'Plain data that looks like a task handle' })
+  taskData() {
+    return { resultType: 'task', taskId: 'not-a-task', status: 'working' };
+  }
+
+  @Tool({ name: 'nested_task', description: 'Tries a task inside a task', task: true })
+  async nested(@Ctx() ctx: McpContext) {
+    await ctx.createTask();
+    return say('unreachable');
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Wire helpers
 // ---------------------------------------------------------------------------
@@ -330,7 +356,7 @@ describe('Tasks — 2026-07-28 wire', () => {
 
   beforeAll(async () => {
     ({ app, port, strategy } = await bootstrapMcpApp({
-      controllers: [TaskTools],
+      controllers: [TaskTools, EdgeTools],
       resolveUser,
       tasks: { leaseMs: 300 },
     }));
@@ -392,6 +418,29 @@ describe('Tasks — 2026-07-28 wire', () => {
     const { json } = await callTool(port, 'required_job', {}, { capabilities: {} });
     expect(json.error.code).toBe(-32021);
     expect(json.error.data.requiredCapabilities.extensions[TASKS]).toEqual({});
+  });
+
+  it('createTask() and runAsTask() answer -32021 to a client without the extension', async () => {
+    for (const tool of ['always_create', 'always_run']) {
+      const { json } = await callTool(port, tool, {}, { capabilities: {} });
+      expect(json.error.code).toBe(-32021);
+      expect(json.error.data.requiredCapabilities.extensions[TASKS]).toEqual({});
+    }
+  });
+
+  it('a plain tool whose data looks like a task handle stays a plain result', async () => {
+    for (const capabilities of [{}, TASK_CAPS]) {
+      const { json } = await callTool(port, 'task_data', {}, { capabilities });
+      expect(json.result.resultType).toBe('complete');
+      expect(JSON.parse(json.result.content[0].text).taskId).toBe('not-a-task');
+    }
+  });
+
+  it('a task cannot start another task', async () => {
+    const { json } = await callTool(port, 'nested_task');
+    const done = await until(port, json.result.taskId, terminal);
+    expect(done.status).toBe('completed');
+    expect(done.result.isError).toBe(true);
   });
 
   it('refuses tasks/* with -32021 for a client without the extension, before the store', async () => {
@@ -740,5 +789,24 @@ describe('Tasks — app.close() stops the work', () => {
     const task = await store.get(json.result.taskId);
     expect(task?.status).toBe('failed');
     expect(task?.error?.message).toContain('shut down');
+  });
+});
+
+describe('Tasks — a store that fails', () => {
+  it('the client gets "Internal error", never what the store said', async () => {
+    const store = new InMemoryTaskStore();
+    store.create = () =>
+      Promise.reject(new Error('connect ECONNREFUSED postgres://admin:hunter2@db'));
+    const { app, port } = await bootstrapMcpApp({
+      controllers: [TaskTools],
+      tasks: { store: { type: 'custom', store } },
+    });
+    try {
+      const { json } = await callTool(port, 'slow_compute', { seconds: 0 });
+      expect(json.error).toEqual({ code: -32603, message: 'Internal error' });
+      expect(JSON.stringify(json)).not.toContain('hunter2');
+    } finally {
+      await app.close();
+    }
   });
 });

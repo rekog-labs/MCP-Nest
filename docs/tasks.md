@@ -28,6 +28,14 @@ decides whether a call becomes a task. There is no `tasks/list` and no
 
 Runnable project: [`examples/tasks`](../examples/tasks/).
 
+> **Experimental.** The task store (`McpTaskStore`, `StoredTask`) and
+> `McpTasks` follow the extension as it is today. The TypeScript SDK has its
+> own task runtime in review
+> ([typescript-sdk#2782](https://github.com/modelcontextprotocol/typescript-sdk/pull/2782)),
+> with a `TaskStore` of another shape. When mcp-nest moves onto it, a store
+> written for this interface may need changes. The `task` option of `@Tool`
+> and `ctx.task` are meant to stay.
+
 ## A tool that runs as a task
 
 Add the option `task` to `@Tool`. It is still a tool: clients find it in
@@ -108,9 +116,13 @@ RPC exception handler, which logs one `ERROR` line for it unless an exception
 filter handles it ([`McpExceptionFilter`](./custom-controllers.md) does, with
 no log). The task is `cancelled` either way.
 
-`app.close()` (the strategy's `close()`) aborts the work that runs in the
-process and marks those tasks `failed`, before Nest destroys the providers
-the work may use.
+`app.close()` aborts the work that runs in the process and marks those tasks
+`failed`. Nest does that late: it calls the providers' `onModuleDestroy` and
+`beforeApplicationShutdown` hooks first, and closes the microservices (the
+strategy's `close()`) after them. Work that still runs in between may meet a
+pool that is closed already. When that matters, stop the work first in the
+hook that closes the resource: `async onModuleDestroy() { await
+this.tasks.shutdown(); await this.pool.end(); }` (with `McpTasks` injected).
 
 ## Input in the middle of a task
 
@@ -192,6 +204,7 @@ for each: give each its own token.
 | `setStatusMessage(taskId, text)` | |
 | `requestInput(taskId, inputRequests)` | `input_required`; read the answers with `takeInputResponses(taskId, keys)` |
 | `get(taskId)` | The stored task, with no owner check |
+| `shutdown()` | Abort the work that runs in this process and fail its tasks |
 
 Each returns `false` when the task was terminal already (a cancel came first,
 for example) or is gone, and changes nothing then. A terminal task never
@@ -310,6 +323,10 @@ a tool with `task` is a plain call there (`-32021` with `support: 'required'`).
 | --- | --- |
 | `server/discover` | `capabilities.extensions["io.modelcontextprotocol/tasks"] = {}` when `tasks` is set or any tool has `task` |
 | `tools/call` of a task tool, extension declared | `{ resultType: "task", taskId, status, createdAt, lastUpdatedAt, ttlMs, pollIntervalMs }`, after the store has it |
+| The store or `taskOwner` throws while the task is created | `-32603` "Internal error"; the error goes to the log |
+| `createTask()` / `runAsTask()` for a client without the extension | `-32021` |
+| `createTask()` / `runAsTask()` inside a running task | Refused: the outer task completes with `isError` |
+| A plain tool returns data with `resultType: "task"` | A plain result, as before: only handles that the library made pass through |
 | `tasks/*` without the extension declared | `-32021`, before the store and the hook |
 | `tasks/get` of an unknown, expired or another owner's task | `-32602` "Failed to retrieve task: Task not found" |
 | `tasks/update`, `tasks/cancel` (also on a terminal task) | `{ resultType: "complete" }` |

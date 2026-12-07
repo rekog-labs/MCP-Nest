@@ -36,6 +36,8 @@ export interface McpTaskError {
 }
 
 /**
+ * @experimental See {@link McpTaskStore}.
+ *
  * A task as a {@link McpTaskStore} keeps it: the fields of the spec plus what
  * the library needs to serve it from any replica. A store keeps the record as
  * it is given and does no logic of its own.
@@ -83,6 +85,11 @@ export interface StoredTask {
 }
 
 /**
+ * @experimental The TypeScript SDK has its own task runtime in review
+ * (modelcontextprotocol/typescript-sdk#2782) with a `TaskStore` of another
+ * shape. When the library moves onto it, a store written for this interface
+ * may need changes.
+ *
  * Where tasks live. Every replica of a server reads the same store, so any
  * replica can answer `tasks/*`. The library does all the logic; a store only
  * keeps rows. Check an implementation with {@link verifyTaskStore}.

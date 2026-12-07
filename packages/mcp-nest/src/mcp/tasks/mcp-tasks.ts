@@ -56,12 +56,29 @@ const MAX_CAS_ROUNDS = 25;
 const now = () => new Date().toISOString();
 const isTerminal = (task: StoredTask) => TERMINAL_TASK_STATUSES.has(task.status);
 
+/**
+ * The task handles that {@link McpTasks.toCreateTaskResult} made. `tools/call`
+ * passes only these through as a task: a plain tool whose data happens to
+ * carry `resultType: 'task'` stays a plain result, as before tasks existed.
+ */
+const taskHandles = new WeakSet<object>();
+
+/** Whether this value is a task handle that the library made. */
+export function isTaskHandle(value: unknown): value is CreateTaskResult {
+  return typeof value === 'object' && value !== null && taskHandles.has(value);
+}
+
 /** 32 random bytes: the spec requires ids that a third party cannot guess. */
 export function newTaskId(): string {
   return randomBytes(32).toString('base64url');
 }
 
 /**
+ * @experimental The tasks API follows the extension as it is today. The
+ * TypeScript SDK has its own task runtime in review
+ * (modelcontextprotocol/typescript-sdk#2782), with a store of another shape;
+ * when the library moves onto it, this API and {@link McpTaskStore} may change.
+ *
  * The tasks of one server: every change of a task goes through here, so the
  * rules hold whoever makes it — the `tasks/*` handlers, a tool that runs as a
  * task, or the host that finishes a task itself.
@@ -340,6 +357,11 @@ export class McpTasks {
     );
     const timer = setInterval(() => void this.look(taskId, entry), every);
     timer.unref?.();
+    // Work that ignores its signal may run on; nothing of the task is left to
+    // look at for it, so the store is not read for it any more.
+    entry.abort.signal.addEventListener('abort', () => clearInterval(timer), {
+      once: true,
+    });
 
     const handle = this.handle(taskId, entry);
     void (async () => {
@@ -475,7 +497,9 @@ export class McpTasks {
 
   /** The `CreateTaskResult` that `tools/call` answers with. */
   static toCreateTaskResult(task: StoredTask): CreateTaskResult {
-    return { resultType: 'task', ...McpTasks.base(task) };
+    const handle: CreateTaskResult = { resultType: 'task', ...McpTasks.base(task) };
+    taskHandles.add(handle);
+    return handle;
   }
 
   /** The `DetailedTask` of `tasks/get`. */

@@ -66,9 +66,9 @@ import {
   McpMethodRef,
 } from './mcp-transport.constants';
 import { McpContext, McpContextTasks, McpSessionSeed } from './mcp-context';
-import { McpTaskOutcome, McpTasks } from '../tasks/mcp-tasks';
+import { isTaskHandle, McpTaskOutcome, McpTasks } from '../tasks/mcp-tasks';
 import {
-  CreateTaskResult,
+  McpTaskHandle,
   McpTaskCreateOptions,
   McpTaskRequest,
   McpTaskStore,
@@ -129,21 +129,16 @@ const declaresTasks = (sdkContext?: ServerContext): boolean =>
     TASKS_EXTENSION_ID
   ] !== undefined;
 
-const isCreateTaskResult = (value: unknown): value is CreateTaskResult =>
-  !!value &&
-  typeof value === 'object' &&
-  (value as { resultType?: unknown }).resultType === 'task';
-
 /** `task: true` and `task: {…}` as one shape; `undefined` for a tool that never runs as a task. */
 const toolTaskOptions = (
   task: boolean | ToolTaskOptions | undefined,
 ): ToolTaskOptions | undefined =>
   task === true ? {} : task ? task : undefined;
 
+// For `tasks/update` too: its `inputResponses` is not in the params a handler
+// sees, because the SDK lifts it, as for every multi round trip, to
+// `ctx.mcpReq.inputResponses`.
 const TaskIdParams = z.looseObject({ taskId: z.string() });
-// `inputResponses` is not in the params a handler sees: the SDK lifts it, as
-// for every multi round trip, to `ctx.mcpReq.inputResponses`.
-const TaskUpdateParams = z.looseObject({ taskId: z.string() });
 
 /**
  * The default `McpServerOptions.resolveUser`: the user a Nest guard (or
@@ -286,8 +281,11 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
   }
 
   async close() {
-    // Before the transports and before Nest destroys the providers that the
-    // background work of a task may still use.
+    // Nest calls this from `app.close()` after the providers' `onModuleDestroy`
+    // and `beforeApplicationShutdown` hooks (it closes the microservices in
+    // `dispose()`), so work still running here may meet closed resources; a
+    // host that needs it stopped first calls `tasks.shutdown()` from such a
+    // hook itself. See docs/tasks.md.
     await this.tasks.shutdown();
     for (const transport of this.options.transports) {
       try {
@@ -1068,15 +1066,33 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
       if (taskOptions && !taskOptions.manual && clientTasks) {
         // The whole pipeline of the tool runs inside the task, so its guards,
         // interceptors, pipes and filters apply to the work as to a plain call.
-        return tasks.run((handle) =>
-          tool.invoke(
-            args,
-            this.buildContext(server, request, session, rawRequest, sdkCtx, {
-              ...tasks,
-              handle,
-            }),
-          ),
-        );
+        try {
+          return await tasks.run((handle) =>
+            tool.invoke(
+              args,
+              this.buildContext(
+                server,
+                request,
+                session,
+                rawRequest,
+                sdkCtx,
+                this.contextTasks(server, tool, clientTasks, () => ctx, handle),
+              ),
+            ),
+          );
+        } catch (error) {
+          // The store or `taskOwner` failed: what it says (a connection
+          // string, say) goes to the log, never to the client.
+          if (error instanceof ProtocolError) throw error;
+          this.logger.error(
+            `No task was created for ${tool.metadata.name}`,
+            error as Error,
+          );
+          throw new ProtocolError(
+            ProtocolErrorCode.InternalError,
+            'Internal error',
+          );
+        }
       }
       try {
         const result = await tool.invoke(args, ctx);
@@ -1086,12 +1102,9 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
           tool.metadata.disableResponseValidation,
         );
         if (isInputRequiredResult(formatted)) return formatted;
-        if (isCreateTaskResult(formatted)) {
-          // From `ctx.runAsTask()` / `ctx.createTask()`, which refuse a client
-          // without the extension; a hand-made one must not reach such a client.
-          if (!clientTasks) throw missingTasksCapability();
-          return formatted;
-        }
+        // Only a handle of `ctx.runAsTask()` / `ctx.createTask()`, which are
+        // made only for a client with the extension.
+        if (isTaskHandle(formatted)) return formatted;
         // On the 2025 era a non-object `outputSchema` is advertised wrapped as
         // `{ result: <schema> }` (the SDK rewrites it in `tools/list`), so the
         // value must be wrapped as `{ result: <value> }` too. The SDK does this
@@ -1104,6 +1117,10 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
         // eslint-disable-next-line @typescript-eslint/no-unsafe-return
         return server.server.projectCallToolResult(formatted, advertised);
       } catch (error) {
+        // `createTask()`/`runAsTask()` refused a client without the extension.
+        // Nest's exception handler has turned that `-32021` into an opaque
+        // error by now, so the binding remembers it.
+        if (tasks.refused) throw missingTasksCapability();
         // eslint-disable-next-line @typescript-eslint/no-unsafe-return
         return this.toErrorResult(error);
       }
@@ -1290,7 +1307,7 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
     outputSchema?: ToolInputSchema,
     disableResponseValidation?: boolean,
   ): Promise<any> {
-    if (isInputRequiredResult(result) || isCreateTaskResult(result)) {
+    if (isInputRequiredResult(result) || isTaskHandle(result)) {
       return result;
     }
     if (result && typeof result === 'object' && Array.isArray(result.content)) {
@@ -1369,17 +1386,27 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
   /**
    * What a `tools/call` context gets for tasks: whether this call may become
    * one, and the two ways to make it one. `context` is lazy, because the
-   * context is built with this.
+   * context is built with this. `handle`: the context runs inside that task.
    */
   private contextTasks(
     server: McpServer,
     tool: ToolCapability,
     supported: boolean,
     context: () => McpContext,
-  ): McpContextTasks {
+    handle?: McpTaskHandle,
+  ): McpContextTasks & { refused?: boolean } {
     const settings = toolTaskOptions(tool.metadata.task) ?? {};
     const start = (options: McpTaskCreateOptions = {}, held: boolean) => {
-      if (!supported) throw missingTasksCapability();
+      if (handle) {
+        // The outer task would end with this one still working until its TTL.
+        throw new Error(
+          `Task ${handle.taskId} cannot start another task; it is one already`,
+        );
+      }
+      if (!supported) {
+        binding.refused = true;
+        throw missingTasksCapability();
+      }
       return this.tasks.create({
         owner: this.tasks.ownerOf(context()),
         toolName: tool.metadata.name,
@@ -1389,8 +1416,9 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
         held,
       });
     };
-    return {
+    const binding: McpContextTasks & { refused?: boolean } = {
       supported,
+      ...(handle && { handle }),
       create: async (options) =>
         McpTasks.toCreateTaskResult(await start(options, false)),
       run: async (work, options) => {
@@ -1401,6 +1429,7 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
         return McpTasks.toCreateTaskResult(task);
       },
     };
+    return binding;
   }
 
   /**
@@ -1420,11 +1449,11 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
         tool.metadata.outputSchema,
         tool.metadata.disableResponseValidation,
       );
-      if (isInputRequiredResult(formatted) || isCreateTaskResult(formatted)) {
+      if (isInputRequiredResult(formatted) || isTaskHandle(formatted)) {
         throw new ProtocolError(
           ProtocolErrorCode.InternalError,
           `Tool ${tool.metadata.name} answered a task with ${
-            isCreateTaskResult(formatted) ? 'another task' : 'input_required'
+            isTaskHandle(formatted) ? 'another task' : 'input_required'
           }; inside a task, ask with ctx.task.input()`,
         );
       }
@@ -1514,7 +1543,7 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
     );
     server.server.setRequestHandler(
       'tasks/update',
-      { params: TaskUpdateParams },
+      { params: TaskIdParams },
       (params, sdkCtx) => {
         const inputResponses = (sdkCtx.mcpReq.inputResponses ??
           {}) as InputResponses;
