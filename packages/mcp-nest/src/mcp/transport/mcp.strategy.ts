@@ -1375,7 +1375,8 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
       // RpcException payloads arrive as `{ status: 'error', message: '…' }`.
       message = (error as { message: string }).message;
     }
-    this.logger.error(message);
+    const level = this.options.toolErrorLogLevel?.(error) ?? 'error';
+    if (level) this.logger[level](message);
     return { content: [{ type: 'text', text: message }], isError: true };
   }
 

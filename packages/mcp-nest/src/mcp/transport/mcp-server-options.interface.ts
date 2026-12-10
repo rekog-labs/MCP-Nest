@@ -350,6 +350,19 @@ export interface McpServerOptions {
       };
 
   /**
+   * Picks the log level of a tool error the strategy turns into an `isError`
+   * result, from the error the tool threw (as it arrives after Nest's exception
+   * filters). Return `false` to log nothing, for example when an exception
+   * filter already logged it. The client result is the same whatever is returned.
+   * Errors that are rethrown as protocol errors are not logged here.
+   *
+   * @default () => 'error'
+   */
+  toolErrorLogLevel?: (
+    error: unknown,
+  ) => 'error' | 'warn' | 'log' | 'debug' | 'verbose' | false;
+
+  /**
    * Skip the server's own check of tool results against their `outputSchema`,
    * for every decorated and dynamic tool. Output schemas are still advertised.
    *

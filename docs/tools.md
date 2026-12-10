@@ -430,6 +430,15 @@ Because the filters above **throw** the error (rather than returning a value), t
 
 > A tool-only filter may alternatively **return** a complete result object — `return { content: [{ type: 'text', text: '...' }], isError: true }` — which is respected verbatim. This does **not** work for resources/prompts (wrong result shape), so throwing is the portable choice.
 
+**Log level of a tool error.** The strategy logs each tool error it turns into an `isError` result at `error`. Set `toolErrorLogLevel` on `McpStrategy` to choose another level (`'warn'`, `'log'`, `'debug'`, `'verbose'`) or `false` to log nothing, for example for expected client errors, or when a filter already logged the error. The hook gets the thrown error; the client result does not change.
+
+```typescript
+new McpStrategy({
+  // ...
+  toolErrorLogLevel: (error) => (error instanceof NotFoundError ? 'debug' : 'error'),
+});
+```
+
 ### Filter Precedence
 
 1. Method-level filters are checked first
