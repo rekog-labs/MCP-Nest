@@ -4,7 +4,7 @@ An OAuth 2.1 / [MCP Authorization specification](https://modelcontextprotocol.io
 
 ## Installation
 
-This package has `@rekog/mcp-nest` as a peer dependency, so install both together (along with the MCP SDK v2 packages that `@rekog/mcp-nest` needs):
+This package has `@rekog/mcp-nest` as a peer dependency, so install both together (along with the MCP SDK v2 packages that `@rekog/mcp-nest` needs). Both need NestJS 11.1.4 or later:
 
 ```bash
 npm install @rekog/mcp-nest @rekog/mcp-nest-auth \
