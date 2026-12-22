@@ -51,6 +51,8 @@ export interface BootstrapMcpConfig {
   instructions?: McpServerOptions['instructions'];
   /** Server title, static or resolved per request (`McpServerOptions.title`). */
   title?: McpServerOptions['title'];
+  /** The strategy's own logging (`McpServerOptions.logging`). */
+  logging?: McpServerOptions['logging'];
   /** Disable validation of tool responses against their output schemas. */
   disableResponseValidation?: McpServerOptions['disableResponseValidation'];
   /** Server description, static or resolved per request (`McpServerOptions.description`). */
@@ -98,6 +100,7 @@ export async function bootstrapMcpApp(
     ...(config.disableResponseValidation !== undefined
       ? { disableResponseValidation: config.disableResponseValidation }
       : {}),
+    ...(config.logging !== undefined ? { logging: config.logging } : {}),
     ...(config.skills !== undefined ? { skills: config.skills } : {}),
     ...(config.tasks !== undefined ? { tasks: config.tasks } : {}),
     serverMutator: config.serverMutator,

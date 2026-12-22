@@ -1,5 +1,4 @@
 import {
-  ArgumentsHost,
   CallHandler,
   Catch,
   ExecutionContext,
@@ -86,17 +85,17 @@ export class AuditInterceptor implements NestInterceptor {
  * Exception filter — extends the library's `McpExceptionFilter` so we get its
  * behavior for free: it surfaces the REAL error message of a thrown handler as
  * an `isError: true` tool result, instead of NestJS's default "Internal server
- * error" masking. We only add a log line so the filter is visible in the demo.
+ * error" masking. We only replace its log line, so the filter is visible in the
+ * demo.
  *
  * Without this filter, `boom`'s `Error('intentional failure (RPC layer)')` would
  * reach the client as an opaque "Internal server error".
  */
 @Catch()
 export class RpcLoggingExceptionFilter extends McpExceptionFilter {
-  catch(exception: unknown, host: ArgumentsHost) {
+  protected logException(exception: unknown) {
     const message =
       exception instanceof Error ? exception.message : String(exception);
     console.log(`[rpc-filter] caught: ${message} → surfacing real message`);
-    return super.catch(exception, host);
   }
 }

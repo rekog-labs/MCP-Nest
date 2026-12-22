@@ -7,14 +7,20 @@
  * Raw posts on the modern wire, because no SDK client has a task runtime yet.
  * Each block is one row of the behaviour table of `docs/tasks.md`.
  */
-import { Controller, INestApplication, Injectable } from '@nestjs/common';
+import {
+  Controller,
+  INestApplication,
+  Injectable,
+  Logger,
+  UseFilters,
+} from '@nestjs/common';
 import { Ctx, Payload } from '@nestjs/microservices';
 import {
   Client,
   StreamableHTTPClientTransport,
 } from '@modelcontextprotocol/client';
 import { ProtocolError } from '@modelcontextprotocol/server';
-import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, it, spyOn } from 'bun:test';
 import { z } from 'zod';
 import {
   acceptedContent,
@@ -22,6 +28,7 @@ import {
   inputRequired,
   McpContext,
   McpController,
+  McpExceptionFilter,
   McpStrategy,
   McpTaskRequest,
   Tool,
@@ -808,5 +815,74 @@ describe('Tasks — a store that fails', () => {
     } finally {
       await app.close();
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+@McpController()
+@UseFilters(McpExceptionFilter)
+class LoggedTools {
+  @Tool({ name: 'until_cancelled', description: 'Waits', task: true })
+  async wait(@Payload() _args: unknown, @Ctx() ctx: McpContext) {
+    await sleep(60_000, ctx.task?.signal);
+  }
+
+  @Tool({ name: 'failing_pipeline', description: 'Throws', task: true })
+  failing() {
+    throw new Error('pipeline boom');
+  }
+
+  @Tool({ name: 'failing_work_payload', description: 'Throws', task: { manual: true } })
+  failingWorkPayload(@Payload() _args: unknown, @Ctx() ctx: McpContext) {
+    return ctx.runAsTask(() => {
+      throw { message: 'work boom' };
+    });
+  }
+
+  @Tool({ name: 'failing_work', description: 'Throws', task: { manual: true } })
+  failingWork(@Payload() _args: unknown, @Ctx() ctx: McpContext) {
+    return ctx.runAsTask(() => {
+      throw new Error('work boom');
+    });
+  }
+}
+
+describe('Tasks — error logging', () => {
+  let app: INestApplication;
+  let port: number;
+  const errors = spyOn(Logger.prototype, 'error');
+
+  beforeAll(async () => {
+    ({ app, port } = await bootstrapMcpApp({ controllers: [LoggedTools] }));
+  });
+  afterAll(async () => {
+    await app.close();
+    errors.mockRestore();
+  });
+
+  it.each(['failing_pipeline', 'failing_work'])('logs the error of %s once', async (tool) => {
+    errors.mockReset().mockImplementation(() => undefined);
+    const { json } = await callTool(port, tool);
+    const done = await until(port, json.result.taskId, terminal);
+    expect(done.result.isError).toBe(true);
+    expect(errors.mock.calls.map(([logged]) => String(logged))).toEqual([
+      `Error: ${done.result.content[0].text}`,
+    ]);
+  });
+
+  it('logs work that throws no Error', async () => {
+    errors.mockReset().mockImplementation(() => undefined);
+    const { json } = await callTool(port, 'failing_work_payload');
+    await until(port, json.result.taskId, terminal);
+    expect(errors.mock.calls).toEqual([[{ message: 'work boom' }]]);
+  });
+
+  it('does not log the error of work that a cancel stopped', async () => {
+    errors.mockReset().mockImplementation(() => undefined);
+    const { json } = await callTool(port, 'until_cancelled');
+    await call(port, 'tasks/cancel', { taskId: json.result.taskId });
+    await sleep(50);
+    expect(errors).not.toHaveBeenCalled();
   });
 });

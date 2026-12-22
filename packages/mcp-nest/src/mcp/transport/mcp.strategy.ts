@@ -3,6 +3,7 @@ import {
   BaseRpcContext,
   CustomTransportStrategy,
   MessageHandler,
+  RpcException,
   Server,
 } from '@nestjs/microservices';
 import {
@@ -49,6 +50,7 @@ import {
   ToolAuthorizationService,
   type ToolScopeDeficiency,
 } from '../services/tool-authorization.service';
+import { logNonError } from '../utils/log-non-error';
 import { createMcpLogger } from '../utils/mcp-logger.factory';
 import type { McpRequest } from '../interfaces/mcp-tool.interface';
 import type { AuthenticatedUser } from '../interfaces/authenticated-user.interface';
@@ -1357,6 +1359,12 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
    *   surface a custom message, throw `RpcException` or register the exported
    *   `McpExceptionFilter`. Either way the agent gets `isError: true` and knows
    *   the failure is server-side, not a bad-input problem it can fix by retrying.
+   *
+   * Logging follows Nest's own transports: the exception filter that handled the
+   * error decides what to log. Filters hand over a plain payload, so an `Error`
+   * here met no filter (a dynamic tool, `runAsTask()` work, a result that cannot
+   * be formatted) and would be lost if it were not logged. An `RpcException` is
+   * meant for the client and is not logged, as in Nest.
    */
   private toErrorResult(error: unknown): any {
     if (error instanceof ProtocolError) {
@@ -1375,7 +1383,9 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
       // RpcException payloads arrive as `{ status: 'error', message: '…' }`.
       message = (error as { message: string }).message;
     }
-    this.logger.error(message);
+    if (error instanceof Error && !(error instanceof RpcException)) {
+      this.logger.error(error);
+    }
     return { content: [{ type: 'text', text: message }], isError: true };
   }
 
@@ -1619,8 +1629,10 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
         requiredRolesMatch: definition.requiredRolesMatch,
       },
       invoke: (payload, ctx) =>
-        Promise.resolve(
-          handler(payload as any, ctx, ctx.getRawRequest()) as unknown,
+        logNonError(
+          this.logger,
+          () => handler(payload as any, ctx, ctx.getRawRequest()) as unknown,
+          ctx.task?.signal,
         ),
     });
     this.announceListChanged('tools');

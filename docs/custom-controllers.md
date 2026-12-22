@@ -78,7 +78,7 @@ export class McpHttpController extends McpHttpControllerFor(mcpTransport) {}
 // RPC layer — the tools
 @McpController()
 @UseInterceptors(RpcLoggingInterceptor)
-@UseFilters(RpcLoggingExceptionFilter)
+@UseFilters(McpExceptionFilter)
 export class DemoTools {
   @Tool({ name: 'greet', parameters: z.object({ name: z.string() }) })
   greet(@Payload() { name }: { name: string }) {
@@ -144,20 +144,36 @@ generic `Internal server error`. The library ships **`McpExceptionFilter`**,
 which instead surfaces the real error message as an `isError: true` tool result
 — the form an MCP client expects. Apply it globally via `APP_FILTER` (with
 `connectMicroservice({ strategy }, { inheritAppConfig: true })` so the MCP
-microservice sees it), or per controller, or extend it to add your own logging.
+microservice sees it), or per controller.
 Errors from plain HTTP routes (including guards on the MCP route) are handed to
 Nest's own `BaseExceptionFilter`, so a global registration is safe in a hybrid
 app:
 
 ```typescript
+providers: [{ provide: APP_FILTER, useClass: McpExceptionFilter }];
+```
+
+It logs each unexpected error with its stack, as Nest's default filter does, and
+the strategy's `logging` option applies. To choose the level per error, or to log
+nothing, extend it and override `logException`. It gets the exception that the
+tool threw, so `instanceof` works:
+
+```typescript
 @Catch()
-export class RpcLoggingExceptionFilter extends McpExceptionFilter {
-  catch(exception: unknown, host: ArgumentsHost) {
-    console.log(`[rpc-filter] caught: ${(exception as Error).message}`);
-    return super.catch(exception, host); // keep the surfacing behavior
+export class QuietExceptionFilter extends McpExceptionFilter {
+  private readonly logger = new Logger(QuietExceptionFilter.name);
+
+  protected logException(exception: unknown, host: ArgumentsHost) {
+    if (exception instanceof OrderNotFoundError) {
+      this.logger.debug(exception.message);
+    } else {
+      super.logException(exception, host);
+    }
   }
 }
 ```
+
+`RpcException` and `HttpException` are meant for the caller and are not logged.
 
 With this filter a tool that throws `new Error('intentional failure')` reaches
 the client as:

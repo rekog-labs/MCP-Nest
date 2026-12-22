@@ -23,6 +23,7 @@ import {
   McpRequest,
   SerializableValue,
 } from '../interfaces';
+import { logNonError } from '../utils/log-non-error';
 import type {
   CreateTaskResult,
   McpTaskCreateOptions,
@@ -148,7 +149,8 @@ export class McpContext
 
   constructor(
     args: McpContextArgs,
-    private readonly logger?: Logger,
+    /** @internal The strategy's logger, which obeys `McpServerOptions.logging`. */
+    readonly logger?: Logger,
     /**
      * Yields the user the strategy resolved for this request. Lazy and cached
      * by the strategy, so calling {@link getUser} costs nothing extra.
@@ -427,7 +429,10 @@ export class McpContext
     work: (task: McpTaskHandle) => Promise<unknown>,
     options?: McpTaskCreateOptions,
   ): Promise<CreateTaskResult> {
-    return this.requireTaskBinding().run(work, options);
+    return this.requireTaskBinding().run(
+      (task) => logNonError(this.logger, () => work(task), task.signal),
+      options,
+    );
   }
 
   /**
