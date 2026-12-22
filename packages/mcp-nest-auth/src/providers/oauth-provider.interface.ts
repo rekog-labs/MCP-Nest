@@ -492,6 +492,30 @@ export interface OAuthUserModuleOptions {
   disableEndpoints?: OAuthEndpointDisableOptions;
 }
 
+/**
+ * Options that decide which routes and imports the module registers. They are
+ * needed when the module is built, before any factory runs, so `forRootAsync()`
+ * takes them directly instead of from `useFactory`.
+ */
+export type OAuthModuleStaticOptionKeys =
+  | 'apiPrefix'
+  | 'endpoints'
+  | 'disableEndpoints'
+  | 'consent'
+  | 'clientIdMetadataDocuments'
+  | 'storeConfiguration';
+
+export interface OAuthUserModuleAsyncOptions
+  extends Pick<OAuthUserModuleOptions, OAuthModuleStaticOptionKeys> {
+  imports?: any[];
+  inject?: any[];
+  useFactory: (
+    ...args: any[]
+  ) =>
+    | Omit<OAuthUserModuleOptions, OAuthModuleStaticOptionKeys>
+    | Promise<Omit<OAuthUserModuleOptions, OAuthModuleStaticOptionKeys>>;
+}
+
 export interface OAuthModuleDefaults {
   serverUrl: string;
   resource: string; // Default resource URL
