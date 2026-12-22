@@ -44,6 +44,8 @@ Find out how to do that with `@rekog/MCP-Nest` in this repository [MCP-Nest-Samp
 
 ## Installation
 
+MCP-Nest needs NestJS 11.1.4 or later.
+
 ```bash
 npm install @rekog/mcp-nest \
   @modelcontextprotocol/server \

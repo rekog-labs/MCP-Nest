@@ -48,6 +48,7 @@ npm install @rekog/mcp-nest \
 | | Before (v1) | After (v2) |
 | --- | --- | --- |
 | MCP SDK | `@modelcontextprotocol/sdk@>=1.10.0` | `@modelcontextprotocol/{core,node,server}` — **v2, `server` and `core` `2.4.0` minimum** |
+| NestJS | `>=9.0.0` | **`11.1.4` minimum** (`>=11.1.4`): the strategy calls a hook of Nest's microservice `Server` that older versions do not have |
 | Nest microservices | not used | `@nestjs/microservices` — **required**, it's how the strategy attaches |
 | OAuth server | bundled in `@rekog/mcp-nest` | separate package `@rekog/mcp-nest-auth` |
 | `zod` | `^4` | `^4` (unchanged; and `parameters` now also accepts any Standard Schema or raw JSON Schema) |

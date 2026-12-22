@@ -215,7 +215,7 @@ another version number every 6 hours. Closing the issue re-enables the automatio
 
 ## 5. Out of scope, but noted
 
-- **NestJS 12 support.** `@nestjs/*@12` exists; our peers say `>=9.0.0` for common/core but
+- **NestJS 12 support.** `@nestjs/*@12` exists; our peers say `>=11.1.4` for common/core but
   `^11.1.5` for `platform-fastify`. Users on Nest 12 + Fastify cannot install. That is a
   feature release, not a security patch — the automation will keep declining it correctly.
 - `examples/*` are not published and have gitignored lockfiles; alerts there don't affect users.
