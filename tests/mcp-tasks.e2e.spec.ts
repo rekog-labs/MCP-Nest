@@ -833,6 +833,13 @@ class LoggedTools {
     throw new Error('pipeline boom');
   }
 
+  @Tool({ name: 'failing_work_payload', description: 'Throws', task: { manual: true } })
+  failingWorkPayload(@Payload() _args: unknown, @Ctx() ctx: McpContext) {
+    return ctx.runAsTask(() => {
+      throw { message: 'work boom' };
+    });
+  }
+
   @Tool({ name: 'failing_work', description: 'Throws', task: { manual: true } })
   failingWork(@Payload() _args: unknown, @Ctx() ctx: McpContext) {
     return ctx.runAsTask(() => {
@@ -862,6 +869,13 @@ describe('Tasks — error logging', () => {
     expect(errors.mock.calls.map(([logged]) => String(logged))).toEqual([
       `Error: ${done.result.content[0].text}`,
     ]);
+  });
+
+  it('logs work that throws no Error', async () => {
+    errors.mockReset().mockImplementation(() => undefined);
+    const { json } = await callTool(port, 'failing_work_payload');
+    await until(port, json.result.taskId, terminal);
+    expect(errors.mock.calls).toEqual([[{ message: 'work boom' }]]);
   });
 
   it('does not log the error of work that a cancel stopped', async () => {

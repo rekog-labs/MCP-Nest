@@ -78,7 +78,7 @@ export class McpHttpController extends McpHttpControllerFor(mcpTransport) {}
 // RPC layer — the tools
 @McpController()
 @UseInterceptors(RpcLoggingInterceptor)
-@UseFilters(RpcLoggingExceptionFilter)
+@UseFilters(McpExceptionFilter)
 export class DemoTools {
   @Tool({ name: 'greet', parameters: z.object({ name: z.string() }) })
   greet(@Payload() { name }: { name: string }) {

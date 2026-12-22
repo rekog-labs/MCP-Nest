@@ -438,7 +438,9 @@ As everywhere in NestJS, the exception filter that handles an error decides what
 |---|---|
 | Unexpected error, no filter | Nest's `RpcExceptionsHandler`, with the stack |
 | Unexpected error, `McpExceptionFilter` | `McpExceptionFilter`, with the stack. Override [`logException`](./custom-controllers.md#surfacing-a-tools-real-error-with-mcpexceptionfilter) to change that |
-| `RpcException` or `HttpException` (with either of the above) | Nobody: it is meant for the caller |
+| `RpcException` | Nobody: the caller gets its message |
+| `HttpException`, `McpExceptionFilter` | Nobody: the caller gets its message |
+| `HttpException`, no filter | Nobody, as in Nest. The caller gets only `Internal server error`, so register `McpExceptionFilter` or throw `RpcException` |
 | Any error your own filter handles | Your filter, at the level you choose |
 | Unexpected error in a `registerTool()` handler or in `ctx.runAsTask()` work | `McpStrategy`, with the stack: these run outside Nest's filters |
 

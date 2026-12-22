@@ -50,6 +50,7 @@ import {
   ToolAuthorizationService,
   type ToolScopeDeficiency,
 } from '../services/tool-authorization.service';
+import { logNonError } from '../utils/log-non-error';
 import { createMcpLogger } from '../utils/mcp-logger.factory';
 import type { McpRequest } from '../interfaces/mcp-tool.interface';
 import type { AuthenticatedUser } from '../interfaces/authenticated-user.interface';
@@ -1628,8 +1629,10 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
         requiredRolesMatch: definition.requiredRolesMatch,
       },
       invoke: (payload, ctx) =>
-        Promise.resolve(
-          handler(payload as any, ctx, ctx.getRawRequest()) as unknown,
+        logNonError(
+          this.logger,
+          () => handler(payload as any, ctx, ctx.getRawRequest()) as unknown,
+          ctx.task?.signal,
         ),
     });
     this.announceListChanged('tools');

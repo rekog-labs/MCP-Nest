@@ -1,13 +1,20 @@
 import {
   ArgumentsHost,
   Catch,
+  IntrinsicException,
   Logger,
   NotFoundException,
   RpcExceptionFilter,
   UseFilters,
 } from '@nestjs/common';
-import { RpcException } from '@nestjs/microservices';
-import { McpController, McpExceptionFilter, Tool } from '@rekog/mcp-nest';
+import { ExecutionContextHost } from '@nestjs/core/helpers/execution-context-host';
+import { Ctx, Payload, RpcException } from '@nestjs/microservices';
+import {
+  McpContext,
+  McpController,
+  McpExceptionFilter,
+  Tool,
+} from '@rekog/mcp-nest';
 import { Observable, throwError } from 'rxjs';
 import { z } from 'zod';
 import { bootstrapMcpApp, createEraClient, ERAS } from './utils';
@@ -54,6 +61,23 @@ class Tools {
   @Tool({ name: 'rpc', description: 'd', parameters })
   rpc() {
     throw new RpcException('boom');
+  }
+
+  @Tool({ name: 'refused', description: 'd', parameters, task: { manual: true } })
+  @UseFilters(McpExceptionFilter)
+  refused(@Payload() _args: unknown, @Ctx() ctx: McpContext) {
+    return ctx.runAsTask(async () => 'never');
+  }
+
+  @Tool({ name: 'http', description: 'd', parameters })
+  http() {
+    throw new NotFoundException('boom');
+  }
+
+  @Tool({ name: 'mcp-filter-intrinsic', description: 'd', parameters })
+  @UseFilters(McpExceptionFilter)
+  mcpFilterIntrinsic() {
+    throw new IntrinsicException('boom');
   }
 
   @Tool({ name: 'own-filter', description: 'd', parameters })
@@ -128,6 +152,9 @@ describe.each(ERAS)('Tool error logging (%s era)', (era) => {
       ['error RpcExceptionsHandler Error: boom'],
     ],
     ['rpc', 'boom', []],
+    // Masked and not logged, as in Nest.
+    ['http', 'Internal server error', []],
+    ['mcp-filter-intrinsic', 'boom', []],
     ['own-filter', 'boom', ['warn OwnFilter boom']],
     ['mcp-filter', 'boom', ['error McpStrategy Error: boom']],
     ['quiet-expected', 'boom', ['warn QuietFilter boom']],
@@ -137,6 +164,8 @@ describe.each(ERAS)('Tool error logging (%s era)', (era) => {
     ['unserializable', 'boom', ['error McpStrategy Error: boom']],
     ['dynamic', 'boom', ['error McpStrategy Error: boom']],
     ['dynamic-rpc', 'boom', []],
+    ['dynamic-string', 'boom', ['error McpStrategy boom']],
+    ['dynamic-object', 'boom', ['error McpStrategy [object Object]']],
   ])('%s', async (name, text, expected) => {
     const { app, port, strategy } = await bootstrapMcpApp({
       controllers: [Tools],
@@ -155,6 +184,18 @@ describe.each(ERAS)('Tool error logging (%s era)', (era) => {
         throw new RpcException('boom');
       },
     });
+    for (const [tool, thrown] of [
+      ['dynamic-string', 'boom'],
+      ['dynamic-object', { message: 'boom' }],
+    ] as const) {
+      strategy.registerTool({
+        name: tool,
+        description: 'd',
+        handler: () => {
+          throw thrown;
+        },
+      });
+    }
     const client = await createEraClient(era, port);
     try {
       expect(await client.callTool({ name, arguments: {} })).toMatchObject({
@@ -162,6 +203,20 @@ describe.each(ERAS)('Tool error logging (%s era)', (era) => {
         content: [{ type: 'text', text }],
       });
       expect(logged).toEqual(expected);
+    } finally {
+      await client.close();
+      await app.close();
+    }
+  });
+
+  it('does not log a client refused for a missing capability', async () => {
+    const { app, port } = await bootstrapMcpApp({ controllers: [Tools] });
+    const client = await createEraClient(era, port);
+    try {
+      await expect(
+        client.callTool({ name: 'refused', arguments: {} }),
+      ).rejects.toMatchObject({ code: -32021 });
+      expect(logged).toEqual([]);
     } finally {
       await client.close();
       await app.close();
@@ -184,6 +239,26 @@ describe.each(ERAS)('Tool error logging (%s era)', (era) => {
       } finally {
         await client.close();
         await app.close();
+      }
+    },
+  );
+});
+
+describe('McpExceptionFilter outside MCP', () => {
+  it.each([{ task: { title: 'x' } }, { task: 'x' }, { logger: 'x' }, undefined])(
+    'logs through its own logger when the context is %j',
+    (args) => {
+      const error = jest
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => undefined);
+      try {
+        const host = new ExecutionContextHost([{}, args]);
+        host.setType('graphql');
+        const boom = new Error('boom');
+        expect(() => new McpExceptionFilter().catch(boom, host)).not.toThrow();
+        expect(error.mock.calls).toEqual([[boom]]);
+      } finally {
+        error.mockRestore();
       }
     },
   );

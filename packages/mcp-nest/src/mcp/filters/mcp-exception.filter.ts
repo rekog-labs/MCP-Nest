@@ -1,8 +1,14 @@
-import { ArgumentsHost, Catch, HttpException, Logger } from '@nestjs/common';
+import {
+  ArgumentsHost,
+  Catch,
+  IntrinsicException,
+  Logger,
+} from '@nestjs/common';
 import { BaseExceptionFilter } from '@nestjs/core';
 import { RpcException } from '@nestjs/microservices';
+import { ProtocolError } from '@modelcontextprotocol/server';
 import { Observable, throwError } from 'rxjs';
-import type { McpContext } from '../transport/mcp-context';
+import { McpContext } from '../transport/mcp-context';
 
 /**
  * Surfaces the real error message of any exception thrown by an MCP
@@ -34,8 +40,9 @@ import type { McpContext } from '../transport/mcp-context';
  * The surfaced message becomes an `isError: true` tool result (or a JSON-RPC
  * error for resources/prompts), so the agent can tell a real failure from a
  * successful call. For input problems, prefer the built-in Zod validation
- * (a clear "Invalid parameters: …" result) or `throw new RpcException(...)` /
- * a NestJS exception — those are already surfaced without this filter.
+ * (a clear "Invalid parameters: …" result) or `throw new RpcException(...)`:
+ * those are surfaced without this filter. An `HttpException` is not: Nest masks
+ * it too, and logs nothing.
  *
  * It logs an unexpected error with its stack, as the Nest filter it replaces
  * does, through the strategy's logger (`McpServerOptions.logging` applies). An
@@ -70,10 +77,14 @@ export class McpExceptionFilter extends BaseExceptionFilter {
     if (exception instanceof RpcException) {
       return throwError(() => exception.getError());
     }
-    // The work of a cancelled task throws because it was told to stop.
-    const cancelled = host.switchToRpc().getContext<McpContext | undefined>()
-      ?.task?.signal.aborted;
-    if (!(exception instanceof HttpException) && !cancelled) {
+    // Nest logs no `IntrinsicException` (the parent of `HttpException`), a
+    // `ProtocolError` is an answer to the client, and the work of a cancelled
+    // task throws because it was told to stop.
+    if (
+      !(exception instanceof IntrinsicException) &&
+      !(exception instanceof ProtocolError) &&
+      !mcpContextOf(host)?.task?.signal.aborted
+    ) {
       this.logException(exception, host);
     }
     const message =
@@ -83,7 +94,17 @@ export class McpExceptionFilter extends BaseExceptionFilter {
 
   /** Logs an unexpected error of an MCP handler, by default at `error`. */
   protected logException(exception: unknown, host: ArgumentsHost): void {
-    const ctx = host.switchToRpc().getContext<McpContext | undefined>();
-    (ctx?.logger ?? McpExceptionFilter.fallbackLogger).error(exception);
+    const logger = mcpContextOf(host)?.logger;
+    (logger ?? McpExceptionFilter.fallbackLogger).error(exception);
   }
+}
+
+/**
+ * The MCP context, if this is an MCP call. A global filter also sees other
+ * contexts, where this argument can be anything: in GraphQL it is the args
+ * object that the client sent.
+ */
+function mcpContextOf(host: ArgumentsHost): McpContext | undefined {
+  const ctx = host.switchToRpc().getContext<unknown>();
+  return ctx instanceof McpContext ? ctx : undefined;
 }

@@ -23,6 +23,7 @@ import {
   McpRequest,
   SerializableValue,
 } from '../interfaces';
+import { logNonError } from '../utils/log-non-error';
 import type {
   CreateTaskResult,
   McpTaskCreateOptions,
@@ -428,7 +429,10 @@ export class McpContext
     work: (task: McpTaskHandle) => Promise<unknown>,
     options?: McpTaskCreateOptions,
   ): Promise<CreateTaskResult> {
-    return this.requireTaskBinding().run(work, options);
+    return this.requireTaskBinding().run(
+      (task) => logNonError(this.logger, () => work(task), task.signal),
+      options,
+    );
   }
 
   /**
