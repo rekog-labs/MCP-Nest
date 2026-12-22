@@ -6,7 +6,7 @@ import {
 } from '@nestjs/common';
 import { BaseExceptionFilter } from '@nestjs/core';
 import { RpcException } from '@nestjs/microservices';
-import { ProtocolError } from '@modelcontextprotocol/server';
+import { MissingRequiredClientCapabilityError } from '@modelcontextprotocol/server';
 import { Observable, throwError } from 'rxjs';
 import { McpContext } from '../transport/mcp-context';
 
@@ -77,12 +77,14 @@ export class McpExceptionFilter extends BaseExceptionFilter {
     if (exception instanceof RpcException) {
       return throwError(() => exception.getError());
     }
-    // Nest logs no `IntrinsicException` (the parent of `HttpException`), a
-    // `ProtocolError` is an answer to the client, and the work of a cancelled
-    // task throws because it was told to stop.
+    // Nest logs no `IntrinsicException` (the parent of `HttpException`), a client
+    // that lacks a capability is no fault of the handler, and the work of a
+    // cancelled task throws because it was told to stop. Any other
+    // `ProtocolError` is logged: it can come from an MCP server that the handler
+    // called.
     if (
       !(exception instanceof IntrinsicException) &&
-      !(exception instanceof ProtocolError) &&
+      !(exception instanceof MissingRequiredClientCapabilityError) &&
       !mcpContextOf(host)?.task?.signal.aborted
     ) {
       this.logException(exception, host);

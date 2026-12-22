@@ -7,6 +7,7 @@ import {
   RpcExceptionFilter,
   UseFilters,
 } from '@nestjs/common';
+import { ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
 import { ExecutionContextHost } from '@nestjs/core/helpers/execution-context-host';
 import { Ctx, Payload, RpcException } from '@nestjs/microservices';
 import {
@@ -78,6 +79,13 @@ class Tools {
   @UseFilters(McpExceptionFilter)
   mcpFilterIntrinsic() {
     throw new IntrinsicException('boom');
+  }
+
+  @Tool({ name: 'mcp-filter-upstream', description: 'd', parameters })
+  @UseFilters(McpExceptionFilter)
+  mcpFilterUpstream() {
+    // What an SDK client throws when a call to another MCP server fails.
+    throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'boom');
   }
 
   @Tool({ name: 'own-filter', description: 'd', parameters })
@@ -155,6 +163,7 @@ describe.each(ERAS)('Tool error logging (%s era)', (era) => {
     // Masked and not logged, as in Nest.
     ['http', 'Internal server error', []],
     ['mcp-filter-intrinsic', 'boom', []],
+    ['mcp-filter-upstream', 'boom', ['error McpStrategy ProtocolError: boom']],
     ['own-filter', 'boom', ['warn OwnFilter boom']],
     ['mcp-filter', 'boom', ['error McpStrategy Error: boom']],
     ['quiet-expected', 'boom', ['warn QuietFilter boom']],
