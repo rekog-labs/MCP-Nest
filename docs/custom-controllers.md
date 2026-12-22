@@ -145,6 +145,7 @@ which instead surfaces the real error message as an `isError: true` tool result
 — the form an MCP client expects. Apply it globally via `APP_FILTER` (with
 `connectMicroservice({ strategy }, { inheritAppConfig: true })` so the MCP
 microservice sees it), or per controller, or extend it to add your own logging.
+It logs unexpected errors with their stack, as Nest's default filter does.
 Errors from plain HTTP routes (including guards on the MCP route) are handed to
 Nest's own `BaseExceptionFilter`, so a global registration is safe in a hybrid
 app:

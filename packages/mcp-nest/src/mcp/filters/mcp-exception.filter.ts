@@ -1,7 +1,8 @@
-import { ArgumentsHost, Catch } from '@nestjs/common';
+import { ArgumentsHost, Catch, HttpException, Logger } from '@nestjs/common';
 import { BaseExceptionFilter } from '@nestjs/core';
 import { RpcException } from '@nestjs/microservices';
 import { Observable, throwError } from 'rxjs';
+import type { McpContext } from '../transport/mcp-context';
 
 /**
  * Surfaces the real error message of any exception thrown by an MCP
@@ -36,6 +37,10 @@ import { Observable, throwError } from 'rxjs';
  * (a clear "Invalid parameters: …" result) or `throw new RpcException(...)` /
  * a NestJS exception — those are already surfaced without this filter.
  *
+ * It logs an unexpected error with its stack, as the Nest filter it replaces
+ * does. An `RpcException` or `HttpException` is meant for the caller and is not
+ * logged.
+ *
  * Because it is `@Catch()`-all, a global registration also sees errors from
  * plain HTTP controllers (and guards on the MCP route itself). Those are handed
  * to Nest's own `BaseExceptionFilter`, so HTTP clients get the usual status and
@@ -54,6 +59,8 @@ import { Observable, throwError } from 'rxjs';
  */
 @Catch()
 export class McpExceptionFilter extends BaseExceptionFilter {
+  private static readonly rpcLogger = new Logger(McpExceptionFilter.name);
+
   catch(exception: unknown, host: ArgumentsHost): Observable<never> | void {
     if (host.getType() === 'http') {
       return super.catch(exception, host);
@@ -61,6 +68,12 @@ export class McpExceptionFilter extends BaseExceptionFilter {
     // RpcException already carries an explicit, client-facing payload.
     if (exception instanceof RpcException) {
       return throwError(() => exception.getError());
+    }
+    // The work of a cancelled task throws because it was told to stop.
+    const cancelled = host.switchToRpc().getContext<McpContext | undefined>()
+      ?.task?.signal.aborted;
+    if (!(exception instanceof HttpException) && !cancelled) {
+      McpExceptionFilter.rpcLogger.error(exception);
     }
     const message =
       exception instanceof Error ? exception.message : 'Internal server error';

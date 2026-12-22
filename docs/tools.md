@@ -430,6 +430,20 @@ Because the filters above **throw** the error (rather than returning a value), t
 
 > A tool-only filter may alternatively **return** a complete result object — `return { content: [{ type: 'text', text: '...' }], isError: true }` — which is respected verbatim. This does **not** work for resources/prompts (wrong result shape), so throwing is the portable choice.
 
+### What Gets Logged
+
+As everywhere in NestJS, the exception filter that handles an error decides what to log. The MCP strategy does not log the error a second time.
+
+| Error | Logged by |
+|---|---|
+| Unexpected error, no filter | Nest's `RpcExceptionsHandler`, with the stack |
+| Unexpected error, `McpExceptionFilter` | `McpExceptionFilter`, with the stack |
+| `RpcException` or `HttpException` (with either of the above) | Nobody: it is meant for the caller |
+| Any error your own filter handles | Your filter, at the level you choose |
+| Unexpected error in a `registerTool()` handler or in `ctx.runAsTask()` work | `McpStrategy`, with the stack: these run outside Nest's filters |
+
+Throw a payload from your filter (`{ status: 'error', message }`), as shown above. If it rethrows the original `Error` instance instead, the strategy takes it for an unhandled error and logs it.
+
 ### Filter Precedence
 
 1. Method-level filters are checked first
