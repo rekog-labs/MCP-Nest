@@ -148,7 +148,8 @@ export class McpContext
 
   constructor(
     args: McpContextArgs,
-    private readonly logger?: Logger,
+    /** @internal The strategy's logger, which obeys `McpServerOptions.logging`. */
+    readonly logger?: Logger,
     /**
      * Yields the user the strategy resolved for this request. Lazy and cached
      * by the strategy, so calling {@link getUser} costs nothing extra.

@@ -1,4 +1,5 @@
 import {
+  ArgumentsHost,
   Catch,
   Logger,
   NotFoundException,
@@ -25,6 +26,21 @@ class OwnFilter implements RpcExceptionFilter {
   catch(exception: Error): Observable<never> {
     this.logger.warn(exception.message);
     return throwError(() => ({ status: 'error', message: exception.message }));
+  }
+}
+
+class ExpectedError extends Error {}
+
+@Catch()
+class QuietFilter extends McpExceptionFilter {
+  private readonly logger = new Logger(QuietFilter.name);
+
+  protected logException(exception: unknown, host: ArgumentsHost) {
+    if (exception instanceof ExpectedError) {
+      this.logger.warn(exception.message);
+    } else {
+      super.logException(exception, host);
+    }
   }
 }
 
@@ -64,6 +80,18 @@ class Tools {
     throw new NotFoundException('boom');
   }
 
+  @Tool({ name: 'quiet-expected', description: 'd', parameters })
+  @UseFilters(QuietFilter)
+  quietExpected() {
+    throw new ExpectedError('boom');
+  }
+
+  @Tool({ name: 'quiet-unexpected', description: 'd', parameters })
+  @UseFilters(QuietFilter)
+  quietUnexpected() {
+    throw new Error('boom');
+  }
+
   @Tool({ name: 'unserializable', description: 'd', parameters })
   unserializable() {
     return { toJSON: () => { throw new Error('boom'); } };
@@ -101,7 +129,9 @@ describe.each(ERAS)('Tool error logging (%s era)', (era) => {
     ],
     ['rpc', 'boom', []],
     ['own-filter', 'boom', ['warn OwnFilter boom']],
-    ['mcp-filter', 'boom', ['error McpExceptionFilter Error: boom']],
+    ['mcp-filter', 'boom', ['error McpStrategy Error: boom']],
+    ['quiet-expected', 'boom', ['warn QuietFilter boom']],
+    ['quiet-unexpected', 'boom', ['error McpStrategy Error: boom']],
     ['mcp-filter-rpc', 'boom', []],
     ['mcp-filter-http', 'boom', []],
     ['unserializable', 'boom', ['error McpStrategy Error: boom']],
@@ -137,4 +167,24 @@ describe.each(ERAS)('Tool error logging (%s era)', (era) => {
       await app.close();
     }
   });
+
+  it.each([false as const, { level: ['warn' as const] }])(
+    'McpExceptionFilter obeys logging: %j',
+    async (logging) => {
+      const { app, port } = await bootstrapMcpApp({
+        controllers: [Tools],
+        logging,
+      });
+      const client = await createEraClient(era, port);
+      try {
+        expect(
+          await client.callTool({ name: 'mcp-filter', arguments: {} }),
+        ).toMatchObject({ isError: true });
+        expect(logged).toEqual([]);
+      } finally {
+        await client.close();
+        await app.close();
+      }
+    },
+  );
 });
