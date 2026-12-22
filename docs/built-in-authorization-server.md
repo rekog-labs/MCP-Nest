@@ -237,10 +237,15 @@ McpAuthModule.forRootAsync({
   // Given here, not in the factory: they decide which routes and imports
   // the module registers, which happens before the factory runs.
   apiPrefix: 'auth',
+  disableEndpoints: { register: true },
 });
 ```
 
-`apiPrefix`, `endpoints`, `disableEndpoints`, `consent`, `clientIdMetadataDocuments` and `storeConfiguration` go next to `useFactory`; every other option comes from the factory. The factory's result is validated the same way as `forRoot()` options, so a bad value fails at startup.
+`apiPrefix`, `endpoints`, `disableEndpoints`, `consent`, `clientIdMetadataDocuments` and `storeConfiguration` go next to `useFactory`; every other option comes from the factory. The application does not start if the factory returns one of these six options. The rest of the factory's result is validated the same way as `forRoot()` options, so a bad value fails at startup.
+
+These six options cannot come from `ConfigService`. If one must change for each environment, read it from `process.env`, for example `disableEndpoints: { register: process.env.DISABLE_DCR === 'true' }`. The variable must be set before this file loads, so do not rely on `ConfigModule` to load it from a `.env` file: use `node --env-file=.env` or import `dotenv/config` first.
+
+Because `storeConfiguration` is given directly, TypeORM connection options and a custom store instance cannot come from injected providers yet.
 
 ### Token validation
 
@@ -352,7 +357,7 @@ needs to discover it.
 
 ### Disabling Endpoints
 
-You can keep endpoint paths configured while preventing route registration via `disableEndpoints`:
+You can keep endpoint paths configured while preventing route registration via `disableEndpoints` (with `forRootAsync()`, it goes next to `useFactory`; see [Async configuration](#async-configuration)):
 
 ```typescript
 McpAuthModule.forRoot({

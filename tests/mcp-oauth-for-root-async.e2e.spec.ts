@@ -3,7 +3,8 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
-import { McpAuthModule, MemoryStore } from '@rekog/mcp-nest-auth';
+import * as jwt from 'jsonwebtoken';
+import { JwtTokenService, McpAuthModule, MemoryStore } from '@rekog/mcp-nest-auth';
 import type {
   OAuthProviderConfig,
   OAuthUserModuleAsyncOptions,
@@ -102,6 +103,62 @@ describe('E2E: McpAuthModule.forRootAsync', () => {
     ).getHttpServer();
 
     await request(server).post('/auth/register').send({}).expect(404);
+  });
+
+  it.each([
+    ['consent', { consent: { enabled: true } }],
+    [
+      'clientIdMetadataDocuments',
+      { clientIdMetadataDocuments: { enabled: true } },
+    ],
+  ])('registers the consent route for static %s', async (_name, overrides) => {
+    const server = (await start(overrides)).getHttpServer();
+
+    const response = await request(server).post('/auth/consent').send({});
+    expect(response.status).not.toBe(404);
+  });
+
+  it.each([
+    ['apiPrefix', 'auth'],
+    ['endpoints', { register: '/r' }],
+    ['disableEndpoints', { register: true }],
+    ['consent', { enabled: true }],
+    ['clientIdMetadataDocuments', { enabled: true }],
+    ['storeConfiguration', { type: 'memory' }],
+  ])('refuses to boot when the factory returns %s', async (key, value) => {
+    await expect(
+      start({
+        useFactory: () =>
+          ({
+            provider: MockOAuthProvider,
+            clientId: 'id',
+            clientSecret: 'secret',
+            jwtSecret: config.JWT_SECRET,
+            [key]: value,
+          }) as any,
+      }),
+    ).rejects.toThrow(new RegExp(`${key} cannot be returned from useFactory`));
+  });
+
+  it('issues and accepts tokens signed with the secret from the factory', async () => {
+    const tokens = (await start()).get(JwtTokenService);
+    const resource = `${config.SERVER_URL}/mcp`;
+
+    const { access_token } = tokens.generateTokenPair('u', 'c', '', resource);
+
+    expect(jwt.verify(access_token, config.JWT_SECRET)).toMatchObject({
+      sub: 'u',
+      iss: config.SERVER_URL,
+    });
+    expect(
+      tokens.validateToken(access_token, { type: 'access', audience: resource }),
+    ).not.toBeNull();
+  });
+
+  it('names the missing option when the factory returns nothing', async () => {
+    await expect(
+      start({ useFactory: () => undefined as any }),
+    ).rejects.toThrow(/provider is required/);
   });
 
   it('validates the options returned by the factory', async () => {

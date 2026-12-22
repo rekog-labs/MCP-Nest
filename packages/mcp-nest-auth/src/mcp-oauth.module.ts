@@ -10,8 +10,10 @@ import type {
   OAuthUserModuleAsyncOptions as AuthUserModuleAsyncOptions,
   OAuthEndpointConfiguration,
   OAuthModuleDefaults,
+  OAuthModuleFactoryOptions,
   OAuthModuleOptions,
 } from './providers/oauth-provider.interface';
+import { OAUTH_MODULE_STATIC_OPTION_KEYS } from './providers/oauth-provider.interface';
 import { ClientIdMetadataService } from './services/client-id-metadata.service';
 import { ClientService } from './services/client.service';
 import { ConsentService } from './services/consent.service';
@@ -162,11 +164,11 @@ export class McpAuthModule {
     return this.buildModule({
       optionsProvider: {
         inject,
-        useFactory: async (...args: any[]) =>
-          this.resolveOptions({
-            ...(await useFactory(...args)),
-            ...staticOptions,
-          }),
+        useFactory: async (...args: any[]) => {
+          const factoryOptions = await useFactory(...args);
+          this.rejectStaticOptions(factoryOptions);
+          return this.resolveOptions({ ...factoryOptions, ...staticOptions });
+        },
       },
       routes: {
         endpoints: prepareEndpoints(
@@ -178,15 +180,31 @@ export class McpAuthModule {
           ...DEFAULT_OPTIONS.disableEndpoints,
           ...(staticOptions.disableEndpoints || {}),
         },
-        // Same rule as in mergeAndValidateOptions.
-        consentEnabled:
-          staticOptions.consent?.enabled ??
-          staticOptions.clientIdMetadataDocuments?.enabled ??
-          DEFAULT_OPTIONS.consent.enabled,
+        consentEnabled: isConsentEnabled(staticOptions),
       },
       storeConfiguration: staticOptions.storeConfiguration,
       extraImports: imports,
     });
+  }
+
+  /**
+   * The routes and imports already exist when the factory runs, so a static
+   * option returned from it could only be ignored. For `disableEndpoints` that
+   * would leave open an endpoint the operator believes is off, so refuse to boot.
+   */
+  private static rejectStaticOptions(
+    factoryOptions: OAuthModuleFactoryOptions | undefined,
+  ): void {
+    const misplaced = OAUTH_MODULE_STATIC_OPTION_KEYS.filter(
+      (key) => factoryOptions?.[key] !== undefined,
+    );
+    if (misplaced.length > 0) {
+      throw new Error(
+        `McpAuthModule.forRootAsync: ${misplaced.join(', ')} cannot be returned ` +
+          'from useFactory, because the module needs it before the factory ' +
+          'runs. Pass it next to useFactory instead.',
+      );
+    }
   }
 
   private static resolveOptions(
@@ -452,10 +470,7 @@ export class McpAuthModule {
          * said `false`, `validateResolvedOptions` refuses to boot rather than
          * quietly overriding a security-relevant opt-out.
          */
-        enabled:
-          options.consent?.enabled ??
-          options.clientIdMetadataDocuments?.enabled ??
-          defaults.consent.enabled,
+        enabled: isConsentEnabled(options),
       },
       clientIdMetadataDocuments: {
         ...defaults.clientIdMetadataDocuments,
@@ -626,6 +641,17 @@ function canonicalIssuer(url: string): string {
   let end = url.length;
   while (end > 0 && url[end - 1] === '/') end--;
   return url.slice(0, end);
+}
+
+/** Decides both the resolved option and whether POST /consent is registered. */
+function isConsentEnabled(
+  options: Pick<AuthUserModuleOptions, 'consent' | 'clientIdMetadataDocuments'>,
+): boolean {
+  return (
+    options.consent?.enabled ??
+    options.clientIdMetadataDocuments?.enabled ??
+    DEFAULT_OPTIONS.consent.enabled
+  );
 }
 
 function prepareEndpoints(
