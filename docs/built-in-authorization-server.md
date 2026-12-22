@@ -219,6 +219,34 @@ Pass a field name to project a single property, e.g. `@McpUser('email') email?: 
 | `storeConfiguration` | [`IOAuthStore`](../packages/mcp-nest-auth/src/stores/oauth-store.interface.ts) | In-memory | Storage backend configuration |
 | `protectedResourceMetadata` | `{ scopesSupported?: string[]; bearerMethodsSupported?: string[]; mcpVersionsSupported?: string[] }` | `{ scopesSupported: [], bearerMethodsSupported: ['header'], mcpVersionsSupported: ['2026-07-28', '2025-06-18'] }` | Values advertised at the protected-resource metadata endpoint. Shallow-merged with the defaults, so you can override one key. Set `mcpVersionsSupported` to the MCP protocol revisions your endpoint actually serves. `scopesSupported` is omitted from the document when empty, and **should not** contain `offline_access` (see [Advertised scopes](#advertised-scopes)). |
 
+### Async configuration
+
+Use `forRootAsync()` to build the options from injected providers, for example `ConfigService`:
+
+```typescript
+McpAuthModule.forRootAsync({
+  imports: [ConfigModule],
+  inject: [ConfigService],
+  useFactory: (config: ConfigService) => ({
+    provider: GitHubOAuthProvider,
+    clientId: config.getOrThrow('GITHUB_CLIENT_ID'),
+    clientSecret: config.getOrThrow('GITHUB_CLIENT_SECRET'),
+    jwtSecret: config.getOrThrow('JWT_SECRET'),
+    serverUrl: config.getOrThrow('SERVER_URL'),
+  }),
+  // Given here, not in the factory: they decide which routes and imports
+  // the module registers, which happens before the factory runs.
+  apiPrefix: 'auth',
+  disableEndpoints: { register: true },
+});
+```
+
+`apiPrefix`, `endpoints`, `disableEndpoints`, `consent`, `clientIdMetadataDocuments` and `storeConfiguration` go next to `useFactory`; every other option comes from the factory. The application does not start if the factory returns one of these six options. The rest of the factory's result is validated the same way as `forRoot()` options, so a bad value fails at startup.
+
+These six options cannot come from `ConfigService`. If one must change for each environment, read it from `process.env`, for example `disableEndpoints: { register: process.env.DISABLE_DCR === 'true' }`. The variable must be set before this file loads, so do not rely on `ConfigModule` to load it from a `.env` file: use `node --env-file=.env` or import `dotenv/config` first.
+
+Because `storeConfiguration` is given directly, TypeORM connection options and a custom store instance cannot come from injected providers yet.
+
 ### Token validation
 
 `McpAuthJwtGuard` accepts a bearer token only if it is:
@@ -329,7 +357,7 @@ needs to discover it.
 
 ### Disabling Endpoints
 
-You can keep endpoint paths configured while preventing route registration via `disableEndpoints`:
+You can keep endpoint paths configured while preventing route registration via `disableEndpoints` (with `forRootAsync()`, it goes next to `useFactory`; see [Async configuration](#async-configuration)):
 
 ```typescript
 McpAuthModule.forRoot({

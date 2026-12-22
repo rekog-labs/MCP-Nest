@@ -1,16 +1,19 @@
 import { DynamicModule, Logger, Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { DiscoveryModule } from '@nestjs/core';
-import { JwtModule } from '@nestjs/jwt';
+import { JwtModule, type JwtModuleOptions } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
 import { McpAuthJwtGuard } from './guards/jwt-auth.guard';
 import { createMcpOAuthController } from './mcp-oauth.controller';
 import type {
   OAuthUserModuleOptions as AuthUserModuleOptions,
+  OAuthUserModuleAsyncOptions as AuthUserModuleAsyncOptions,
   OAuthEndpointConfiguration,
   OAuthModuleDefaults,
+  OAuthModuleFactoryOptions,
   OAuthModuleOptions,
 } from './providers/oauth-provider.interface';
+import { OAUTH_MODULE_STATIC_OPTION_KEYS } from './providers/oauth-provider.interface';
 import { ClientIdMetadataService } from './services/client-id-metadata.service';
 import { ClientService } from './services/client.service';
 import { ConsentService } from './services/consent.service';
@@ -129,10 +132,84 @@ export class McpAuthModule {
   readonly __isMcpAuthModule = true;
 
   static forRoot(options: AuthUserModuleOptions): DynamicModule {
-    // Create a unique instance ID for this auth module
-    const authModuleId = `mcp-auth-module-${authInstanceIdCounter++}`;
+    const resolvedOptions = this.resolveOptions(options);
 
-    // Merge user options with defaults and validate
+    return this.buildModule({
+      optionsProvider: { useValue: resolvedOptions },
+      routes: {
+        endpoints: resolvedOptions.endpoints,
+        disableEndpoints: resolvedOptions.disableEndpoints,
+        consentEnabled: resolvedOptions.consent.enabled,
+      },
+      storeConfiguration: resolvedOptions.storeConfiguration,
+      jwtOptions: {
+        secret: resolvedOptions.jwtSecret,
+        signOptions: {
+          issuer: resolvedOptions.jwtIssuer,
+          audience: resolvedOptions.jwtAudience,
+        },
+      },
+    });
+  }
+
+  /**
+   * Like `forRoot()`, but the options come from `useFactory`, e.g. to read them
+   * from `ConfigService`. The options that shape routes and imports (see
+   * `OAuthModuleStaticOptionKeys`) are still given directly, because the
+   * controller and the TypeORM connection are built before the factory runs.
+   */
+  static forRootAsync(options: AuthUserModuleAsyncOptions): DynamicModule {
+    const { imports = [], inject = [], useFactory, ...staticOptions } = options;
+
+    return this.buildModule({
+      optionsProvider: {
+        inject,
+        useFactory: async (...args: any[]) => {
+          const factoryOptions = await useFactory(...args);
+          this.rejectStaticOptions(factoryOptions);
+          return this.resolveOptions({ ...factoryOptions, ...staticOptions });
+        },
+      },
+      routes: {
+        endpoints: prepareEndpoints(
+          staticOptions.apiPrefix ?? DEFAULT_OPTIONS.apiPrefix,
+          DEFAULT_OPTIONS.endpoints,
+          staticOptions.endpoints || {},
+        ),
+        disableEndpoints: {
+          ...DEFAULT_OPTIONS.disableEndpoints,
+          ...(staticOptions.disableEndpoints || {}),
+        },
+        consentEnabled: isConsentEnabled(staticOptions),
+      },
+      storeConfiguration: staticOptions.storeConfiguration,
+      extraImports: imports,
+    });
+  }
+
+  /**
+   * The routes and imports already exist when the factory runs, so a static
+   * option returned from it could only be ignored. For `disableEndpoints` that
+   * would leave open an endpoint the operator believes is off, so refuse to boot.
+   */
+  private static rejectStaticOptions(
+    factoryOptions: OAuthModuleFactoryOptions | undefined,
+  ): void {
+    const misplaced = OAUTH_MODULE_STATIC_OPTION_KEYS.filter(
+      (key) => factoryOptions?.[key] !== undefined,
+    );
+    if (misplaced.length > 0) {
+      throw new Error(
+        `McpAuthModule.forRootAsync: ${misplaced.join(', ')} cannot be returned ` +
+          'from useFactory, because the module needs it before the factory ' +
+          'runs. Pass it next to useFactory instead.',
+      );
+    }
+  }
+
+  private static resolveOptions(
+    options: AuthUserModuleOptions,
+  ): OAuthModuleOptions {
     const resolvedOptions = this.mergeAndValidateOptions(
       DEFAULT_OPTIONS,
       options,
@@ -144,15 +221,44 @@ export class McpAuthModule {
       options.endpoints || {},
     );
 
+    return resolvedOptions;
+  }
+
+  private static buildModule({
+    optionsProvider,
+    routes,
+    storeConfiguration,
+    jwtOptions = {},
+    extraImports = [],
+  }: {
+    optionsProvider:
+      | { useValue: OAuthModuleOptions }
+      | {
+          inject: any[];
+          useFactory: (...args: any[]) => Promise<OAuthModuleOptions>;
+        };
+    routes: {
+      endpoints: OAuthEndpointConfiguration;
+      disableEndpoints: OAuthModuleOptions['disableEndpoints'];
+      consentEnabled: boolean;
+    };
+    storeConfiguration: OAuthModuleOptions['storeConfiguration'];
+    jwtOptions?: JwtModuleOptions;
+    extraImports?: any[];
+  }): DynamicModule {
+    // Create a unique instance ID for this auth module
+    const authModuleId = `mcp-auth-module-${authInstanceIdCounter++}`;
+
     // Use instance-scoped token for OAuth options
     const oauthModuleOptionsToken = `OAUTH_MODULE_OPTIONS_${authModuleId}`;
     const oauthModuleOptions = {
       provide: oauthModuleOptionsToken,
-      useValue: resolvedOptions,
+      ...optionsProvider,
     };
 
     // Determine imports based on configuration
     const imports = [
+      ...extraImports,
       ConfigModule,
       // Lets ScopePolicyService read @ToolScopes() off the app's @McpControllers.
       DiscoveryModule,
@@ -160,20 +266,13 @@ export class McpAuthModule {
         defaultStrategy: 'jwt',
         session: false,
       }),
-      JwtModule.register({
-        secret: resolvedOptions.jwtSecret,
-        signOptions: {
-          issuer: resolvedOptions.jwtIssuer,
-          audience: resolvedOptions.jwtAudience,
-        },
-      }),
+      JwtModule.register(jwtOptions),
     ];
 
     // Add TypeORM configuration if using TypeORM store
-    const storeConfig = resolvedOptions.storeConfiguration;
-    const isTypeOrmStore = storeConfig?.type === 'typeorm';
+    const isTypeOrmStore = storeConfiguration?.type === 'typeorm';
     if (isTypeOrmStore) {
-      const typeormOptions = storeConfig.options;
+      const typeormOptions = storeConfiguration.options;
       try {
         // Require TypeORM-related modules only when needed
         // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -218,7 +317,7 @@ export class McpAuthModule {
     // Create store provider based on configuration with instance-scoped token
     const oauthStoreToken = `IOAuthStore_${authModuleId}`;
     const oauthStoreProvider = this.createStoreProvider(
-      resolvedOptions.storeConfiguration,
+      storeConfiguration,
       oauthStoreToken,
     );
 
@@ -263,19 +362,17 @@ export class McpAuthModule {
 
     // Create controller with apiPrefix, passing the instance-scoped tokens
     const OAuthControllerClass = createMcpOAuthController(
-      resolvedOptions.endpoints,
+      routes.endpoints,
       {
         disableWellKnownAuthorizationServerMetadata:
-          resolvedOptions.disableEndpoints
-            .wellKnownAuthorizationServerMetadata ?? false,
+          routes.disableEndpoints.wellKnownAuthorizationServerMetadata ?? false,
         disableWellKnownProtectedResourceMetadata:
-          resolvedOptions.disableEndpoints.wellKnownProtectedResourceMetadata ??
-          false,
-        disableRegister: resolvedOptions.disableEndpoints.register ?? false,
+          routes.disableEndpoints.wellKnownProtectedResourceMetadata ?? false,
+        disableRegister: routes.disableEndpoints.register ?? false,
         // Route registration is a build-time decision, so the flag has to reach
         // the controller factory rather than being read off the options at
         // request time: with consent off there is no POST /consent route at all.
-        consentEnabled: resolvedOptions.consent.enabled,
+        consentEnabled: routes.consentEnabled,
       },
       authModuleId,
     );
@@ -373,10 +470,7 @@ export class McpAuthModule {
          * said `false`, `validateResolvedOptions` refuses to boot rather than
          * quietly overriding a security-relevant opt-out.
          */
-        enabled:
-          options.consent?.enabled ??
-          options.clientIdMetadataDocuments?.enabled ??
-          defaults.consent.enabled,
+        enabled: isConsentEnabled(options),
       },
       clientIdMetadataDocuments: {
         ...defaults.clientIdMetadataDocuments,
@@ -547,6 +641,17 @@ function canonicalIssuer(url: string): string {
   let end = url.length;
   while (end > 0 && url[end - 1] === '/') end--;
   return url.slice(0, end);
+}
+
+/** Decides both the resolved option and whether POST /consent is registered. */
+function isConsentEnabled(
+  options: Pick<AuthUserModuleOptions, 'consent' | 'clientIdMetadataDocuments'>,
+): boolean {
+  return (
+    options.consent?.enabled ??
+    options.clientIdMetadataDocuments?.enabled ??
+    DEFAULT_OPTIONS.consent.enabled
+  );
 }
 
 function prepareEndpoints(

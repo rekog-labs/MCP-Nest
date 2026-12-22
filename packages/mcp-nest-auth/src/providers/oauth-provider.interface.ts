@@ -492,6 +492,42 @@ export interface OAuthUserModuleOptions {
   disableEndpoints?: OAuthEndpointDisableOptions;
 }
 
+/**
+ * Options that decide which routes and imports the module registers. They are
+ * needed when the module is built, before any factory runs, so `forRootAsync()`
+ * takes them directly instead of from `useFactory`.
+ */
+export const OAUTH_MODULE_STATIC_OPTION_KEYS = [
+  'apiPrefix',
+  'endpoints',
+  'disableEndpoints',
+  'consent',
+  'clientIdMetadataDocuments',
+  'storeConfiguration',
+] as const satisfies readonly (keyof OAuthUserModuleOptions)[];
+
+export type OAuthModuleStaticOptionKeys =
+  (typeof OAUTH_MODULE_STATIC_OPTION_KEYS)[number];
+
+/**
+ * What `useFactory` returns. The static keys are `never` rather than just
+ * omitted: TypeScript does not report excess properties on a factory's return
+ * value, so with `Omit` alone a misplaced option would compile.
+ */
+export type OAuthModuleFactoryOptions = Omit<
+  OAuthUserModuleOptions,
+  OAuthModuleStaticOptionKeys
+> & { [K in OAuthModuleStaticOptionKeys]?: never };
+
+export interface OAuthUserModuleAsyncOptions
+  extends Pick<OAuthUserModuleOptions, OAuthModuleStaticOptionKeys> {
+  imports?: any[];
+  inject?: any[];
+  useFactory: (
+    ...args: any[]
+  ) => OAuthModuleFactoryOptions | Promise<OAuthModuleFactoryOptions>;
+}
+
 export interface OAuthModuleDefaults {
   serverUrl: string;
   resource: string; // Default resource URL
