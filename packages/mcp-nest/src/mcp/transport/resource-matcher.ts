@@ -13,6 +13,9 @@ function stripScheme(uri: string): string {
  *   segments across `/`),
  * - turn a single `{p}` into `:p` (one segment).
  *
+ * Names are written quoted (`:"p"`), so that literal text right after the
+ * expression, as in `{year}_summary`, does not become part of the name.
+ *
  * The catch-all rule MUST run before the single-param rule: `{(\w+)}` can't
  * match `{path*}` (the `*` sits between `\w+` and `}`), which is the bug that
  * previously left `{path*}` untouched so it never matched.
@@ -30,7 +33,7 @@ function convertTemplate(template: string): string {
     out += escapeText(template.slice(last, m.index));
     last = m.index + m[0].length;
     if (!m[1]) continue; // `{?query}` is matched separately
-    out += (m[2] ? '*' : ':') + m[1];
+    out += `${m[2] ? '*' : ':'}"${m[1]}"`;
   }
   return out + escapeText(template.slice(last));
 }
