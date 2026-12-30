@@ -335,6 +335,24 @@ describe('E2E: OAuth authorization security', () => {
       expect(response.status).not.toBe(401);
     });
 
+    it('accepts the scheme in any case, including the token_type it issued', async () => {
+      const { access_token, token_type } =
+        harness.jwtTokenService.generateTokenPair(
+          'testuser',
+          'mock-client-id',
+          DECLARED_SCOPE,
+          RESOURCE,
+        );
+
+      for (const scheme of [token_type, 'BEARER']) {
+        const response = await postMcp(harness.app).set(
+          'Authorization',
+          `${scheme} ${access_token}`,
+        );
+        expect(response.status).not.toBe(401);
+      }
+    });
+
     it('rejects a token whose audience is another resource on the same authorization server', async () => {
       // The same AS, the same secret, the same issuer — only `aud` differs. This
       // is the RFC 8707 confused-deputy case a resource server MUST refuse.

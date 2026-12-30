@@ -268,6 +268,7 @@ export class McpAuthJwtGuard implements CanActivate {
     }
 
     const [type, token] = authHeader.split(' ');
-    return type === 'Bearer' ? token : undefined;
+    // RFC 9110 §11.1: the scheme name is case-insensitive.
+    return type.toLowerCase() === 'bearer' ? token : undefined;
   }
 }
