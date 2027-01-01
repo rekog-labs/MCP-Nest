@@ -1177,9 +1177,13 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
           uri,
         );
 
+        // A template such as `users://{id}` also matches `users://me`, so a
+        // resource registered at exactly this URI goes first.
+        const isExactResource = resourceMatch?.resource.uri === uri;
+
         let invoke: Invoke;
         let params: Record<string, unknown>;
-        if (templateMatch) {
+        if (templateMatch && !isExactResource) {
           invoke = templateMatch.template.cap.invoke;
           params = { ...templateMatch.params, ...request.params };
         } else if (resourceMatch) {

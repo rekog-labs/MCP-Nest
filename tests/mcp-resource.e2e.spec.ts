@@ -85,6 +85,11 @@ export class GreetingToolResource {
     };
   }
 
+  @Resource({ name: 'hello-me', uri: 'mcp://hello-world-dynamic/me' })
+  sayHelloMe(@Payload() { uri }: { uri: string }) {
+    return { contents: [{ uri, text: 'Hello from the static resource' }] };
+  }
+
   @ResourceTemplate({
     name: 'hello-world-template-with-meta',
     description: 'A simple greeting dynamic resource with meta',
@@ -271,6 +276,20 @@ describe.each(ERAS)('E2E: MCP Resource Server (%s era)', (era) => {
     expect((result.contents[0] as any).text).toBe('Hello Raphael_John');
 
     await client.close();
+  });
+
+  it('should prefer a static resource over a template that also matches', async () => {
+    const client = await createEraClient(era, testPort);
+    try {
+      const result = await client.readResource({
+        uri: 'mcp://hello-world-dynamic/me',
+      });
+      expect((result.contents[0] as any).text).toBe(
+        'Hello from the static resource',
+      );
+    } finally {
+      await client.close();
+    }
   });
 
   it('should call the dynamic resource with multiple paths', async () => {
