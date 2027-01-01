@@ -1,11 +1,5 @@
 import { match } from 'path-to-regexp';
 
-/** Strips the scheme (`mcp://foo` -> `foo`). */
-function stripScheme(uri: string): string {
-  const i = uri.indexOf('://');
-  return i === -1 ? uri : uri.substring(i + 3);
-}
-
 /**
  * RFC 6570 template -> path-to-regexp (v8) path:
  * - drop the `{?query}` form,
@@ -85,13 +79,12 @@ export function matchResourceByUri<T extends { uri?: string }>(
   resources: T[],
   inputUri: string,
 ): { resource: T; params: Record<string, string> } | undefined {
-  const input = stripScheme(inputUri);
   for (const resource of resources) {
     if (!resource.uri) continue;
-    const matcher = match(convertTemplate(stripScheme(resource.uri)), {
+    const matcher = match(convertTemplate(resource.uri), {
       decode: decodeURIComponent,
     });
-    const result = matcher(input);
+    const result = matcher(inputUri);
     if (result) {
       return { resource, params: flattenParams(result.params) };
     }
@@ -104,11 +97,11 @@ export function matchResourceTemplateByUri<T extends { uriTemplate?: string }>(
   templates: T[],
   inputUri: string,
 ): { template: T; params: Record<string, string> } | undefined {
-  const input = stripQueryString(stripScheme(inputUri));
+  const input = stripQueryString(inputUri);
   const inputQuery = parseQueryString(inputUri);
   for (const template of templates) {
     if (!template.uriTemplate) continue;
-    const matcher = match(convertTemplate(stripScheme(template.uriTemplate)), {
+    const matcher = match(convertTemplate(template.uriTemplate), {
       decode: decodeURIComponent,
     });
     const result = matcher(input);

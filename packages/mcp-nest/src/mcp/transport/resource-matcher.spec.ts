@@ -78,4 +78,20 @@ describe('matchResourceByUri', () => {
     expect(matchResourceByUri(resources, 'mcp://docs')?.params).toEqual({});
     expect(matchResourceByUri(resources, 'mcp://docs://other')).toBeUndefined();
   });
+
+  it('tells apart resources that differ only in the scheme', () => {
+    const resources = [{ uri: 'docs://readme' }, { uri: 'notes://readme' }];
+    expect(matchResourceByUri(resources, 'notes://readme')?.resource).toBe(
+      resources[1],
+    );
+    expect(matchResourceByUri(resources, 'other://readme')).toBeUndefined();
+
+    const templates = [
+      { uriTemplate: 'users://{id}' },
+      { uriTemplate: 'orders://{id}' },
+    ];
+    expect(matchResourceTemplateByUri(templates, 'orders://7')?.template).toBe(
+      templates[1],
+    );
+  });
 });
