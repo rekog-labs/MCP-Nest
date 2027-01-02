@@ -25,8 +25,9 @@ export interface CasdoorVerifyOptions {
 
 /** Pull a Bearer token out of an `Authorization` header value. */
 export function extractBearer(authorization?: string): string | undefined {
-  const [type, token] = authorization?.split(' ') ?? [];
-  return type === 'Bearer' ? token : undefined;
+  const [type, token] = authorization?.split(/ +/) ?? [];
+  // The scheme name is case-insensitive (RFC 9110 §11.1).
+  return type?.toLowerCase() === 'bearer' ? token : undefined;
 }
 
 // `jose` is ESM-only; import it lazily so this file works regardless of the

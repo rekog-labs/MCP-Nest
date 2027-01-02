@@ -197,13 +197,17 @@ type AuthOverrides = Partial<
   Omit<OAuthUserModuleOptions, 'jwtSecret' | 'storeConfiguration'>
 >;
 
-async function bootstrap(overrides: AuthOverrides = {}): Promise<Harness> {
+async function bootstrap(
+  overrides: AuthOverrides = {},
+  { allowUnauthenticatedAccess = false } = {},
+): Promise<Harness> {
   const store = new MemoryStore();
   const transport = new StreamableHttpTransport({ statefulMode: true });
   const strategy = new McpStrategy({
     name: 'oauth-security-server',
     version: '0.0.1',
     transports: [transport],
+    allowUnauthenticatedAccess,
   });
 
   @Controller('mcp')
@@ -226,6 +230,9 @@ async function bootstrap(overrides: AuthOverrides = {}): Promise<Harness> {
       }),
     ],
     controllers: [ScopedTools, GuardedMcpController],
+    providers: [
+      { provide: 'MCP_OPTIONS', useValue: { allowUnauthenticatedAccess } },
+    ],
   }).compile();
 
   const app = moduleFixture.createNestApplication();
@@ -345,12 +352,24 @@ describe('E2E: OAuth authorization security', () => {
         );
 
       for (const scheme of [token_type, 'BEARER']) {
-        const response = await postMcp(harness.app).set(
-          'Authorization',
-          `${scheme} ${access_token}`,
-        );
-        expect(response.status).not.toBe(401);
+        await postMcp(harness.app)
+          .set('Authorization', `${scheme} ${access_token}`)
+          .expect(200);
       }
+    });
+
+    it('accepts more than one space between the scheme and the token', async () => {
+      const { access_token } = harness.jwtTokenService.generateTokenPair(
+        'testuser',
+        'mock-client-id',
+        DECLARED_SCOPE,
+        RESOURCE,
+      );
+
+      // RFC 6750 §2.1: `credentials = "Bearer" 1*SP b64token`.
+      await postMcp(harness.app)
+        .set('Authorization', `Bearer  ${access_token}`)
+        .expect(200);
     });
 
     it('rejects a token whose audience is another resource on the same authorization server', async () => {
@@ -417,6 +436,112 @@ describe('E2E: OAuth authorization security', () => {
         .send({ grant_type: 'refresh_token', refresh_token })
         .expect(400);
     });
+  });
+
+  describe('Authorization header parsing with allowUnauthenticatedAccess', () => {
+    // A header the guard fails to parse is not a 401 here: the caller silently
+    // becomes anonymous. So these assert on *who* the request ran as.
+    let harness: Harness;
+
+    beforeAll(async () => {
+      harness = await bootstrap({}, { allowUnauthenticatedAccess: true });
+    });
+
+    afterAll(async () => {
+      await harness.app.close();
+    });
+
+    async function listTools(authorization?: string): Promise<string> {
+      const auth = authorization ? { Authorization: authorization } : {};
+      const init = await postMcp(harness.app).set(auth).expect(200);
+      const list = await request(harness.app.getHttpServer())
+        .post('/mcp')
+        .set('Accept', 'application/json, text/event-stream')
+        .set('mcp-session-id', init.headers['mcp-session-id'])
+        .set(auth)
+        .send({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
+        .expect(200);
+      expect(list.text).toContain('"tools"');
+      return list.text;
+    }
+
+    it('hides the scoped tool from an anonymous caller', async () => {
+      expect(await listTools()).not.toContain('read-reports');
+    });
+
+    it.each(['Bearer ', 'bearer ', 'BEARER ', 'Bearer  '])(
+      'authenticates a valid token sent with the prefix %j',
+      async (prefix) => {
+        const { access_token } = harness.jwtTokenService.generateTokenPair(
+          'testuser',
+          'mock-client-id',
+          DECLARED_SCOPE,
+          RESOURCE,
+        );
+
+        expect(await listTools(`${prefix}${access_token}`)).toContain(
+          'read-reports',
+        );
+      },
+    );
+
+    it.each(['Bearer ', 'bearer ', 'Bearer  '])(
+      'rejects an invalid token sent with the prefix %j instead of treating it as anonymous',
+      async (prefix) => {
+        await postMcp(harness.app)
+          .set('Authorization', `${prefix}not-a-token`)
+          .expect(401);
+      },
+    );
+  });
+
+  describe('client_secret_basic at the token endpoint', () => {
+    let harness: Harness;
+    let client: OAuthClient;
+
+    beforeAll(async () => {
+      harness = await bootstrap();
+      const response = await postRegister(harness.app, {
+        token_endpoint_auth_method: 'client_secret_basic',
+      });
+      client = response.body;
+    });
+
+    afterAll(async () => {
+      await harness.app.close();
+    });
+
+    function refresh(prefix: string, secret: string) {
+      const { refresh_token } = harness.jwtTokenService.generateTokenPair(
+        'testuser',
+        client.client_id,
+        DECLARED_SCOPE,
+        RESOURCE,
+      );
+      const credentials = Buffer.from(
+        `${client.client_id}:${secret}`,
+      ).toString('base64');
+      return request(harness.app.getHttpServer())
+        .post('/auth/token')
+        .set('Authorization', `${prefix}${credentials}`)
+        .send({ grant_type: 'refresh_token', refresh_token });
+    }
+
+    it.each(['Basic ', 'basic ', 'BASIC ', 'Basic  '])(
+      'accepts the client secret sent with the prefix %j',
+      async (prefix) => {
+        const response = await refresh(prefix, client.client_secret!);
+        expect(response.body).toHaveProperty('access_token');
+      },
+    );
+
+    it.each(['Basic ', 'basic '])(
+      'rejects a wrong client secret sent with the prefix %j',
+      async (prefix) => {
+        const response = await refresh(prefix, 'wrong-secret').expect(400);
+        expect(response.body.message).toBe('Invalid client credentials');
+      },
+    );
   });
 
   describe('Scope narrowing at /authorize', () => {

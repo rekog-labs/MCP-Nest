@@ -1216,12 +1216,11 @@ export function createMcpOAuthController(
       // Parse the body using the shared utility function
       const parsedBody = this.parseRequestBody(body, req);
 
-      // Try client_secret_basic first (Authorization header)
-      const authHeader = req.headers?.authorization;
-      if (authHeader && authHeader.startsWith('Basic ')) {
-        const credentials = Buffer.from(authHeader.slice(6), 'base64').toString(
-          'utf-8',
-        );
+      // Try client_secret_basic first (Authorization header). RFC 9110 §11: the
+      // scheme name is case-insensitive, followed by one or more spaces.
+      const [scheme, encoded] = req.headers?.authorization?.split(/ +/) ?? [];
+      if (scheme?.toLowerCase() === 'basic' && encoded) {
+        const credentials = Buffer.from(encoded, 'base64').toString('utf-8');
         const [client_id, client_secret] = credentials.split(':', 2);
         if (client_id) {
           return { client_id, client_secret };
