@@ -15,8 +15,9 @@ import { JWT_SECRET } from './jwt-secret';
 export const allowUnauthenticatedAccess = process.env.FREEMIUM === 'true';
 
 function extractTokenFromHeader(request: Request): string | undefined {
-  const [type, token] = request.headers.authorization?.split(' ') ?? [];
-  return type === 'Bearer' ? token : undefined;
+  const [type, token] = request.headers.authorization?.split(/ +/) ?? [];
+  // The scheme name is case-insensitive (RFC 9110 §11.1).
+  return type?.toLowerCase() === 'bearer' ? token : undefined;
 }
 
 @Injectable()

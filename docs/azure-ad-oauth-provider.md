@@ -213,8 +213,9 @@ class McpAuthGuard implements CanActivate {
     const req = context
       .switchToHttp()
       .getRequest<Request & { user?: unknown }>();
-    const auth = req.headers.authorization;
-    const token = auth?.startsWith('Bearer ') ? auth.slice(7) : undefined;
+    // The scheme name is case-insensitive (RFC 9110 §11.1).
+    const [type, value] = req.headers.authorization?.split(/ +/) ?? [];
+    const token = type?.toLowerCase() === 'bearer' ? value : undefined;
     if (!token) throw new UnauthorizedException('Unauthorized');
 
     const payload = this.jwt.validateToken(token);
@@ -539,8 +540,9 @@ class McpAuthGuard implements CanActivate {
     const req = context
       .switchToHttp()
       .getRequest<Request & { user?: unknown }>();
-    const auth = req.headers.authorization;
-    const token = auth?.startsWith('Bearer ') ? auth.slice(7) : undefined;
+    // The scheme name is case-insensitive (RFC 9110 §11.1).
+    const [type, value] = req.headers.authorization?.split(/ +/) ?? [];
+    const token = type?.toLowerCase() === 'bearer' ? value : undefined;
     if (!token) throw new UnauthorizedException('Unauthorized');
 
     const payload = this.jwt.validateToken(token);

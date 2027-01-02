@@ -72,10 +72,52 @@ describe('literal path-to-regexp syntax in URIs', () => {
   });
 });
 
+describe('literal text right after a template param', () => {
+  const templates = [
+    { uriTemplate: 'data://reports/{year}_summary' },
+    { uriTemplate: 'data://reports/{year}_detail' },
+    { uriTemplate: 'data://photos/{width}x{height}' },
+    { uriTemplate: 'data://files/{path*}_raw' },
+  ];
+
+  it.each([
+    ['data://reports/2024_summary', 0, { year: '2024' }],
+    ['data://reports/2024_detail', 1, { year: '2024' }],
+    ['data://photos/640x480', 2, { width: '640', height: '480' }],
+    ['data://files/docs/readme_raw', 3, { path: 'docs/readme' }],
+  ])('matches %s', (uri, index, params) => {
+    const result = matchResourceTemplateByUri(templates, uri);
+    expect(result?.template).toBe(templates[index]);
+    expect(result?.params).toEqual(params);
+  });
+
+  it('does not match a URI without the literal text', () => {
+    expect(
+      matchResourceTemplateByUri(templates, 'data://reports/2024'),
+    ).toBeUndefined();
+  });
+});
+
 describe('matchResourceByUri', () => {
   it('does not match a URI that only starts like the resource', () => {
     const resources = [{ uri: 'mcp://docs' }];
     expect(matchResourceByUri(resources, 'mcp://docs')?.params).toEqual({});
     expect(matchResourceByUri(resources, 'mcp://docs://other')).toBeUndefined();
+  });
+
+  it('tells apart resources that differ only in the scheme', () => {
+    const resources = [{ uri: 'docs://readme' }, { uri: 'notes://readme' }];
+    expect(matchResourceByUri(resources, 'notes://readme')?.resource).toBe(
+      resources[1],
+    );
+    expect(matchResourceByUri(resources, 'other://readme')).toBeUndefined();
+
+    const templates = [
+      { uriTemplate: 'users://{id}' },
+      { uriTemplate: 'orders://{id}' },
+    ];
+    expect(matchResourceTemplateByUri(templates, 'orders://7')?.template).toBe(
+      templates[1],
+    );
   });
 });
