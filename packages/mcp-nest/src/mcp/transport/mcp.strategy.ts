@@ -1165,25 +1165,28 @@ export class McpStrategy extends Server implements CustomTransportStrategy {
       'resources/read',
       async (request, sdkCtx) => {
         const uri = request.params.uri;
-        const templateMatch = matchResourceTemplateByUri(
-          this.getTemplates().map((cap) => ({
-            uriTemplate: cap.metadata.uriTemplate,
-            cap,
-          })),
-          uri,
-        );
-        const resourceMatch = matchResourceByUri(
-          this.getResources().map((cap) => ({ uri: cap.metadata.uri, cap })),
-          uri,
-        );
-
-        // A template such as `users://{id}` also matches `users://me`, so a
-        // resource registered at exactly this URI goes first.
-        const isExactResource = resourceMatch?.resource.uri === uri;
+        // As in the SDK's McpServer, a resource registered at exactly this URI
+        // goes before any pattern: `users://{id}` also matches `users://me`.
+        const exact = this.getResources().find((r) => r.metadata.uri === uri);
+        const templateMatch = exact
+          ? undefined
+          : matchResourceTemplateByUri(
+              this.getTemplates().map((cap) => ({
+                uriTemplate: cap.metadata.uriTemplate,
+                cap,
+              })),
+              uri,
+            );
+        const resourceMatch = exact
+          ? { resource: { cap: exact }, params: {} }
+          : matchResourceByUri(
+              this.getResources().map((cap) => ({ uri: cap.metadata.uri, cap })),
+              uri,
+            );
 
         let invoke: Invoke;
         let params: Record<string, unknown>;
-        if (templateMatch && !isExactResource) {
+        if (templateMatch) {
           invoke = templateMatch.template.cap.invoke;
           params = { ...templateMatch.params, ...request.params };
         } else if (resourceMatch) {

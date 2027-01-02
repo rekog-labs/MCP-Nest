@@ -85,6 +85,12 @@ export class GreetingToolResource {
     };
   }
 
+  // Matches the URI below too (matching ignores case), and is registered first.
+  @Resource({ name: 'hello-me-upper', uri: 'mcp://hello-world-dynamic/ME' })
+  sayHelloMeUpper(@Payload() { uri }: { uri: string }) {
+    return { contents: [{ uri, text: 'Hello from another static resource' }] };
+  }
+
   @Resource({ name: 'hello-me', uri: 'mcp://hello-world-dynamic/me' })
   sayHelloMe(@Payload() { uri }: { uri: string }) {
     return { contents: [{ uri, text: 'Hello from the static resource' }] };
